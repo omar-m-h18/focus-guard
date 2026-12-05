@@ -1,0 +1,183 @@
+"""Signal collection on Linux/X11.
+
+Everything is read-only and local: X11 root property, per-window properties,
+/proc entries, and an idle query via libXss. No network calls are made.
+
+Signals per sample:
+    win_id  - X11 window id of the active window (or None)
+    title   - WM_NAME/_NET_WM_NAME of the active window
+    cls     - WM_CLASS second field (e.g. "firefox")
+    proc    - /proc/<pid>/comm of the active window's process
+    cwd     - /proc/<pid>/cwd of the active window's process
+    url     - first http(s) URL found in the title, else None
+    idle_ms - milliseconds since last user input (libXss), or None
+"""
+
+import ctypes
+import ctypes.util
+import os
+import re
+import subprocess
+
+_WIN_ID_RE = re.compile(r"0x[0-9a-fA-F]+")
+_URL_RE = re.compile(r"https?://\S+")
+_QUOTED_RE = re.compile(r'"([^"]*)"')
+
+_x11 = None
+_xss = None
+_root = None
+_dpy = None
+
+
+class _Info(ctypes.Structure):
+    _fields_ = [
+        ("window", ctypes.c_ulong),
+        ("state", ctypes.c_int),
+        ("kind", ctypes.c_int),
+        ("til_or_since", ctypes.c_ulong),
+        ("idle", ctypes.c_ulong),
+        ("eventMask", ctypes.c_ulong),
+    ]
+
+
+def _init_x():
+    """Open the X display and negotiate the XScreenSaver extension (once)."""
+    global _x11, _xss, _root, _dpy
+    if _x11 is not None:
+        return True
+    try:
+        x11 = ctypes.CDLL(ctypes.util.find_library("X11"))
+        xss = ctypes.CDLL(ctypes.util.find_library("Xss"))
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        xss.XScreenSaverQueryExtension.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        xss.XScreenSaverQueryExtension.restype = ctypes.c_int
+        xss.XScreenSaverQueryInfo.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(_Info),
+        ]
+        xss.XScreenSaverQueryInfo.restype = ctypes.c_int
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return False
+        root = x11.XDefaultRootWindow(dpy)
+        ev = ctypes.c_int()
+        err = ctypes.c_int()
+        x11.XCloseDisplay.restype = ctypes.c_int
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        if not xss.XScreenSaverQueryExtension(dpy, ctypes.byref(ev), ctypes.byref(err)):
+            x11.XCloseDisplay(dpy)
+            return False
+        _x11, _xss, _root, _dpy = x11, xss, root, dpy
+        return True
+    except Exception:
+        return False
+
+
+def _run(cmd):
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=1.0, check=False
+        ).stdout
+        return out.strip()
+    except Exception:
+        return ""
+
+
+def active_window():
+    """Return (win_id, props) where props maps property name -> raw value."""
+    out = _run(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
+    m = re.search(r"window id # (0x[0-9a-fA-F]+)", out)
+    if not m:
+        return None, {}
+    wid = m.group(1)
+    detail = _run(
+        ["xprop", "-id", wid, "WM_CLASS", "WM_NAME", "_NET_WM_PID", "_NET_WM_NAME"]
+    )
+    props = {}
+    for line in detail.splitlines():
+        if " = " in line:
+            key, val = line.split(" = ", 1)
+            props[key.split("(")[0].strip()] = val.strip()
+    return wid, props
+
+
+def has_active_window(sample):
+    wid = (sample or {}).get("win_id")
+    return wid is not None and wid != "0x0"
+
+
+def _quoted(value):
+    m = _QUOTED_RE.search(value or "")
+    return m.group(1) if m else None
+
+
+def proc_info(pid):
+    """Return (comm, cwd) for a pid, or (None, None) when unreadable."""
+    if not pid:
+        return None, None
+    try:
+        with open(f"/proc/{pid}/comm", "r") as f:
+            comm = f.read().strip()
+    except OSError:
+        comm = None
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = None
+    return comm, cwd
+
+
+def idle_ms():
+    """Milliseconds since last user input, via libXss. None if unavailable."""
+    if not _init_x():
+        return None
+    info = _Info()
+    try:
+        ok = _xss.XScreenSaverQueryInfo(_dpy, _root, ctypes.byref(info))
+        if not ok:
+            return None
+        return int(info.idle)
+    except Exception:
+        return None
+
+
+def collect():
+    """Collect one sample of signals. Never raises."""
+    sample = {
+        "win_id": None,
+        "title": None,
+        "cls": None,
+        "proc": None,
+        "cwd": None,
+        "url": None,
+        "idle_ms": None,
+    }
+    try:
+        wid, props = active_window()
+        sample["win_id"] = wid
+        sample["title"] = _quoted(props.get("_NET_WM_NAME")) or _quoted(props.get("WM_NAME"))
+        wm_class = props.get("WM_CLASS")
+        if wm_class:
+            parts = _QUOTED_RE.findall(wm_class)
+            sample["cls"] = parts[1] if len(parts) > 1 else (parts[0] if parts else None)
+        pid = props.get("_NET_WM_PID")
+        if pid and pid.isdigit():
+            comm, cwd = proc_info(int(pid))
+            sample["proc"] = comm
+            sample["cwd"] = cwd
+        title = sample["title"] or ""
+        m = _URL_RE.search(title)
+        if m:
+            sample["url"] = m.group(0)
+        sample["idle_ms"] = idle_ms()
+    except Exception:
+        pass
+    return sample

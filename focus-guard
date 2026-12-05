@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# focus-guard launcher: run the Python package from its directory.
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+cd "$DIR" || exit 1
+exec python3 -m focus_guard.cli "$@"

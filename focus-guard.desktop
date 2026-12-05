@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Focus Guard
+GenericName=Task Focus Monitor
+Comment=Offline task-drift monitor with desktop and audio alerts (X11)
+Exec=/home/omar/programming/focus-guard/launch.sh
+Icon=preferences-system-time
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=focus;productivity;attention;drift;monitor;accessibility;
+StartupNotify=true
