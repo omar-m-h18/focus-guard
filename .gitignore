@@ -1,6 +1,30 @@
+# Python
+*.pyc
 __pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.venv/
-*.tmp
+*.pyo
+.Python
+
+# Distribution / packaging
+*.egg
+*.egg-info/
+dist/
+build/
+*.egg-info/
+
+# Environment variables
+.env
+
+# Data directories (state/logs generated at runtime)
+~/.local/state/focus-guard/
+
+# GTK debug
+.gtk-bookmarks
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Virtual environments
+venv/
+env/
+.venv

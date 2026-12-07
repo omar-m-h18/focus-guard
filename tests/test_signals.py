@@ -120,10 +120,12 @@ class TestCollect(unittest.TestCase):
             sample = signals.collect()
 
         m_proc.assert_called_once_with(321)
+        self.assertIs(type(sample["pid"]), int)
         self.assertEqual(sample, {
             "win_id": "0xabc",
             "title": "Issue #1 - https://example.org/issues/1 - Browser",
             "cls": "firefox",
+            "pid": 321,
             "proc": "firefox",
             "cwd": "/home/omar",
             "url": "https://example.org/issues/1",
@@ -144,6 +146,7 @@ class TestCollect(unittest.TestCase):
         m_proc.assert_not_called()
         self.assertEqual(sample["title"], "Terminal")
         self.assertEqual(sample["cls"], "Alacritty")
+        self.assertIsNone(sample["pid"])
         self.assertIsNone(sample["proc"])
         self.assertIsNone(sample["url"])
 
@@ -154,6 +157,7 @@ class TestCollect(unittest.TestCase):
             "win_id": None,
             "title": None,
             "cls": None,
+            "pid": None,
             "proc": None,
             "cwd": None,
             "url": None,
@@ -165,6 +169,7 @@ class TestCollect(unittest.TestCase):
              patch("focus_guard.signals.idle_ms", return_value=50):
             sample2 = signals.collect()
         self.assertEqual(sample2["win_id"], "0x1")
+        self.assertEqual(sample2["pid"], 10)
         self.assertIsNone(sample2["proc"])
 
 

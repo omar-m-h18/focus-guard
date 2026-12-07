@@ -6,9 +6,11 @@ network, no root. Everything is stdlib except GTK3 (`python3-gi`).
 ## Commands (verified)
 
 - Verify syntax: `python3 -m py_compile focus_guard/*.py`
-- CLI: `./focus-guard start --task "python terminal focus"` (add `--notify --sound`),
-  `./focus-guard status`, `./focus-guard log [--follow]`
-- GUI: `python3 -m focus_guard.gui [--task "..."] [--interval 1]`
+- Unit tests: `python3 -m unittest discover -s tests -v`
+- CLI: `./focus-guard start --task "python terminal focus"` (add `--grace 30 --notify --sound`),
+  `./focus-guard status [--json]`, `./focus-guard log [--follow]`,
+  `./focus-guard rules {list,trust,flag,remove}`
+- GUI: `python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]`
 - One-click: `./launch.sh` (starts GUI, or raises the existing window via wmctrl)
 - Desktop entry: `focus-guard.desktop` (copy to `~/Desktop/` + `chmod +x`, or
   `~/.local/share/applications/`)
@@ -17,13 +19,19 @@ network, no root. Everything is stdlib except GTK3 (`python3-gi`).
 
 - `focus_guard/signals.py` — X11 active window (xprop), WM_CLASS/WM_NAME/_NET_WM_PID,
   `/proc/<pid>/comm` + cwd, URL-in-title regex, idle via libXss (ctypes)
-- `focus_guard/matcher.py` — `Task` (keyword tokens), `Affinity` (weighted match:
-  title .45, proc .35, cwd .10, url .10), `DriftModel` (EWMA D + decayed evidence E)
-- `focus_guard/detector.py` — hysteresis (enter D>=0.8 for --hyst s; exit D<=0.6 for
-  3 samples; one-shot alert when E>=0.5)
-- `focus_guard/notifier.py` — notify-send + paplay bell
-- `focus_guard/cli.py` — start/status/log (main), writes `~/.local/state/focus-guard/`
-- `focus_guard/gui.py` — GTK3 task chooser + live list + status (main)
+- `focus_guard/matcher.py` — `Task` (stopword-aware goal parsing), `RuleStore`
+  (persistent `~/.local/state/focus-guard/rules.json`), `Evaluator` (rules,
+  built-in distraction keywords, `WM_CLASS`/`proc`/`title`/`cwd`/`url` prefix
+  and `APP_ALIASES` matching)
+- `focus_guard/detector.py` — `grace_sec` (default `30.0`) / `recover_samples`
+  (default `2`) state machine with one-shot alerts
+- `focus_guard/notifier.py` — notify-send + paplay/pw-play/canberra bell
+- `focus_guard/cli.py` — start/status/log/rules (`main`), writes
+  `~/.local/state/focus-guard/` (`state.json`, `log.jsonl`, `rules.json`)
+- `focus_guard/gui.py` — GTK3 plain-English hero card, `"Why?"` explanation,
+  Trust/Flag/Manage rules, Pause/Notifications/Sound/`Alert after:` (`15s` /
+  `30s` / `45s` / `60s`) selector/Clear history, collapsible `Recent activity`
+  log (`main`)
 
 ## Environment quirks (this machine)
 
@@ -37,6 +45,9 @@ network, no root. Everything is stdlib except GTK3 (`python3-gi`).
 - When there is no active window (`win_id` None/`0x0`), the CLI/GUI skip the
   drift update (sample loop continues, no state change); the GUI has a
   `--sound` flag gating the bell.
+- Focusing the Focus Guard window itself is ignored during sampling, preserving
+  the current status and last external window so Trust/Flag actions apply to
+  that external window.
 
 ## Constraints to preserve
 
@@ -49,8 +60,9 @@ network, no root. Everything is stdlib except GTK3 (`python3-gi`).
 
 ## Verification smoke (what "working" means)
 
-- `py_compile` clean; CLI drift run (`--task` mismatching the active window) prints
-  `state: strayed` and writes exactly one `"alert": true`; on-task run stays `on_task`
-  with zero alerts; `status`/`log` read back correctly.
+- `py_compile` clean and `python3 -m unittest discover -s tests -v` passes;
+  CLI drift run (`--task` mismatching the active window) prints `state: strayed`
+  and writes exactly one `"alert": true`; on-task run stays `on_task` with zero
+  alerts; `status`/`log`/`rules` read and update state/rules correctly.
 
-See `README.md` for the design rationale and drift math.
+See `README.md` for the detection design, CLI, and GUI details.

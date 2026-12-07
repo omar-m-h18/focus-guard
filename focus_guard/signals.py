@@ -155,6 +155,7 @@ def collect():
         "win_id": None,
         "title": None,
         "cls": None,
+        "pid": None,
         "proc": None,
         "cwd": None,
         "url": None,
@@ -170,7 +171,9 @@ def collect():
             sample["cls"] = parts[1] if len(parts) > 1 else (parts[0] if parts else None)
         pid = props.get("_NET_WM_PID")
         if pid and pid.isdigit():
-            comm, cwd = proc_info(int(pid))
+            pid_int = int(pid)
+            sample["pid"] = pid_int
+            comm, cwd = proc_info(pid_int)
             sample["proc"] = comm
             sample["cwd"] = cwd
         title = sample["title"] or ""

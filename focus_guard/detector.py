@@ -1,77 +1,67 @@
-"""Hysteresis state machine on top of the drift score D and evidence E."""
-
-from .matcher import DriftModel
+"""Simplified grace-period state machine for on-task / strayed tracking."""
 
 
 class Detector:
-    """Tracks on-task / strayed state with hysteresis.
+    """Tracks on-task / strayed state using a continuous off-task grace period.
 
-    enter: D >= enter (continuously for --hyst seconds) -> strayed
-    exit:  D <= exit continuously for --hyst_samples samples -> on-task
-    alert when D has been above enter for the hysteresis window and
-           E >= evidence_enter.
+    Transitions from ``on_task`` to ``strayed`` after ``grace_sec`` continuous
+    seconds off-task, firing a one-shot alert. Recovers to ``on_task`` after
+    ``recover_samples`` consecutive on-task samples, re-arming alerts.
     """
 
-    def __init__(self, enter=0.80, exit=0.60, hyst=5.0, hyst_samples=3,
-                 evidence_enter=0.5, alpha=0.5, tau=60.0):
-        self.enter = enter
-        self.exit = exit
-        self.hyst = hyst          # seconds D must stay >= enter
-        self.hyst_samples = hyst_samples
-        self.evidence_enter = evidence_enter
-        self.model = DriftModel(alpha=alpha, tau=tau)
+    def __init__(self, grace_sec=30.0, recover_samples=2):
+        self.grace_sec = max(0.0, float(grace_sec))
+        self.recover_samples = max(1, int(recover_samples))
         self.state = "on_task"
-        self._above_since = None  # epoch ms when D last crossed above enter
-        self._below_count = 0
+        self._off_since = None
+        self._on_count = 0
         self._alerted = False
-        self._last_t = None  # epoch ms of the previous update, for gap resets
+        self._last_t = None
 
-    def update(self, t, affinity):
-        """t: epoch ms. affinity: 0..1. Returns info dict."""
-        if self._last_t is not None and (t - self._last_t) > int(self.hyst * 1000):
-            self._above_since = None
-            self._below_count = 0
+    def set_grace(self, grace_sec):
+        """Update the off-task grace period threshold in seconds."""
+        self.grace_sec = max(0.0, float(grace_sec))
+
+    def update(self, t, on_task, reason="") -> dict:
+        """Update state machine with sample at epoch ms ``t`` and return status dict."""
+        if self._last_t is not None and (t - self._last_t) > int(max(self.grace_sec, 1.0) * 1000):
+            self._off_since = None
+            self._on_count = 0
         self._last_t = t
-        s = 1.0 - affinity
-        D = self.model.observe(t, s)
-        E = self.model.evidence(t)
 
-        if D >= self.enter:
-            if self._above_since is None:
-                self._above_since = t
+        if on_task:
+            self._off_since = None
+            self._on_count += 1
+            off_task_sec = 0.0
+            if self.state == "strayed" and self._on_count >= self.recover_samples:
+                self.state = "on_task"
+                self._alerted = False
         else:
-            self._above_since = None
-
-        if D <= self.exit:
-            self._below_count += 1
-        else:
-            self._below_count = 0
-
-        if self.state != "strayed":
-            if self._above_since is not None and (t - self._above_since) / 1000.0 >= self.hyst:
+            self._on_count = 0
+            if self._off_since is None:
+                self._off_since = t
+            off_task_sec = max(0.0, (t - self._off_since) / 1000.0)
+            if self.state != "strayed" and off_task_sec >= self.grace_sec:
                 self.state = "strayed"
                 self._alerted = False
-                self._below_count = 0
 
-        if self.state == "strayed":
-            if D <= self.exit and self._below_count >= self.hyst_samples:
-                self.state = "on_task"
-                self._above_since = None
-                self._below_count = 0
-                self._alerted = False
-
-        alert = (
-            self.state == "strayed"
-            and not self._alerted
-            and E >= self.evidence_enter
-        )
+        alert = self.state == "strayed" and not self._alerted
         if alert:
             self._alerted = True
 
+        if self.state == "strayed":
+            phase = "strayed"
+        elif not on_task:
+            phase = "grace"
+        else:
+            phase = "on_task"
+
         return {
-            "D": D,
-            "E": E,
             "state": self.state,
-            "affinity": affinity,
+            "phase": phase,
+            "on_task": bool(on_task),
+            "off_task_sec": off_task_sec,
+            "grace_sec": self.grace_sec,
             "alert": alert,
+            "reason": reason,
         }

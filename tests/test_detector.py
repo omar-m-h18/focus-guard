@@ -6,120 +6,184 @@ from focus_guard.detector import Detector
 
 
 class TestDetector(unittest.TestCase):
-    def test_stays_on_task_for_on_task_samples(self):
-        det = Detector()
+    def test_stays_on_task_continuously(self):
+        det = Detector(grace_sec=8.0, recover_samples=2)
         for i in range(10):
-            info = det.update(i * 1000, 1.0)
+            info = det.update(i * 1000, True, reason="terminal")
+            self.assertEqual(info["state"], "on_task")
+            self.assertTrue(info["on_task"])
+            self.assertEqual(info["off_task_sec"], 0.0)
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["reason"], "terminal")
+
+    def test_brief_off_task_does_not_stray_and_resets_on_return(self):
+        det = Detector(grace_sec=8.0, recover_samples=2)
+        # Off-task for 5s (< 8s grace_sec)
+        for t in (0, 2000, 5000):
+            info = det.update(t, False, reason="browser")
+            self.assertEqual(info["state"], "on_task")
+            self.assertFalse(info["on_task"])
+            self.assertFalse(info["alert"])
+        self.assertEqual(info["off_task_sec"], 5.0)
+
+        # Return on_task resets _off_since and off_task_sec
+        info = det.update(6000, True, reason="editor")
+        self.assertEqual(info["state"], "on_task")
+        self.assertTrue(info["on_task"])
+        self.assertEqual(info["off_task_sec"], 0.0)
+        self.assertFalse(info["alert"])
+        self.assertIsNone(det._off_since)
+
+        # Another 5s off-task still stays on_task (not cumulative across on_task)
+        det.update(7000, False, reason="browser")
+        info = det.update(12000, False, reason="browser")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["off_task_sec"], 5.0)
+        self.assertFalse(info["alert"])
+
+    def test_off_task_reaches_grace_sec_strays_and_alerts_once(self):
+        det = Detector(grace_sec=8.0, recover_samples=2)
+        for t in (0, 4000, 7000):
+            info = det.update(t, False, reason="distraction")
             self.assertEqual(info["state"], "on_task")
             self.assertFalse(info["alert"])
-            self.assertLess(info["D"], 0.5)
 
-    def test_enters_strayed_only_after_d_above_enter_for_hyst_seconds(self):
-        det = Detector(enter=0.80, exit=0.60, hyst=5.0, hyst_samples=3,
-                       evidence_enter=0.5, alpha=0.5, tau=60.0)
-        # t=0: D = 0.5*0.5 + 0.5*1.0 = 0.75 (< 0.80), above_since not set
-        info = det.update(0, 0.0)
-        self.assertEqual(info["state"], "on_task")
+        # t=8000: 8.0s >= grace_sec -> transitions to strayed and fires one-shot alert
+        info = det.update(8000, False, reason="distraction")
+        self.assertEqual(info["state"], "strayed")
+        self.assertFalse(info["on_task"])
+        self.assertEqual(info["off_task_sec"], 8.0)
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["reason"], "distraction")
+
+        # Subsequent strayed samples keep state="strayed" and alert=False
+        info = det.update(9000, False, reason="distraction")
+        self.assertEqual(info["state"], "strayed")
+        self.assertEqual(info["off_task_sec"], 9.0)
         self.assertFalse(info["alert"])
 
-        # t=1000: D = 0.875 (>= 0.80), above_since = 1000
-        for t in (1000, 2000, 3000, 4000, 5000):
-            info = det.update(t, 0.0)
-            self.assertEqual(info["state"], "on_task")
-            self.assertFalse(info["alert"])
-
-        # t=6000: (6000 - 1000) / 1000.0 == 5.0 >= hyst
-        info = det.update(6000, 0.0)
+    def test_recover_samples_returns_to_on_task_and_rearms_alert(self):
+        det = Detector(grace_sec=5.0, recover_samples=2)
+        det.update(0, False)
+        info = det.update(5000, False)
         self.assertEqual(info["state"], "strayed")
         self.assertTrue(info["alert"])
 
-        # Next strayed sample must NOT fire another alert
-        info = det.update(7000, 0.0)
+        # 1 on_task sample is not enough (< recover_samples=2)
+        info = det.update(6000, True)
         self.assertEqual(info["state"], "strayed")
         self.assertFalse(info["alert"])
 
-    def test_alert_waits_for_evidence_enter_and_is_one_shot(self):
-        det = Detector(enter=0.80, exit=0.60, hyst=0.0, hyst_samples=3,
-                       evidence_enter=1.5, alpha=0.0, tau=60.0)
-        # Sample 1: D=1.0, hyst=0.0 -> strayed immediately, but E=1.0 < 1.5
-        info1 = det.update(0, 0.0)
-        self.assertEqual(info1["state"], "strayed")
-        self.assertLess(info1["E"], 1.5)
-        self.assertFalse(info1["alert"])
-
-        # Sample 2: E crosses 1.5 -> one-shot alert fires
-        info2 = det.update(1000, 0.0)
-        self.assertEqual(info2["state"], "strayed")
-        self.assertGreaterEqual(info2["E"], 1.5)
-        self.assertTrue(info2["alert"])
-
-        # Sample 3: still strayed & high E, alert stays False
-        info3 = det.update(2000, 0.0)
-        self.assertEqual(info3["state"], "strayed")
-        self.assertFalse(info3["alert"])
-
-    def test_exits_strayed_only_after_consecutive_hyst_samples_and_rearms(self):
-        det = Detector(enter=0.80, exit=0.60, hyst=2.0, hyst_samples=3,
-                       evidence_enter=0.5, alpha=0.0, tau=60.0)
-        # Enter strayed (hyst=2.0s) and fire first alert
-        self.assertEqual(det.update(0, 0.0)["state"], "on_task")
-        self.assertEqual(det.update(1000, 0.0)["state"], "on_task")
-        info = det.update(2000, 0.0)
+        # Interruption with off_task resets _on_count
+        info = det.update(7000, False)
         self.assertEqual(info["state"], "strayed")
-        self.assertTrue(info["alert"])
+        self.assertFalse(info["alert"])
+        self.assertEqual(det._on_count, 0)
 
-        # Two on-task samples (D=0.0 <= 0.60) -> still strayed (< 3 samples)
-        self.assertEqual(det.update(3000, 1.0)["state"], "strayed")
-        self.assertEqual(det.update(4000, 1.0)["state"], "strayed")
-
-        # Interruption with off-task sample resets consecutive below_count
-        self.assertEqual(det.update(5000, 0.0)["state"], "strayed")
-
-        # Now 3 consecutive samples <= exit are needed
-        self.assertEqual(det.update(6000, 1.0)["state"], "strayed")
-        self.assertEqual(det.update(7000, 1.0)["state"], "strayed")
-        info = det.update(8000, 1.0)
+        # Now 2 consecutive on_task samples recover to on_task
+        self.assertEqual(det.update(8000, True)["state"], "strayed")
+        info = det.update(9000, True)
         self.assertEqual(info["state"], "on_task")
         self.assertFalse(info["alert"])
 
-        # Straying again re-arms and fires alert once more
-        self.assertEqual(det.update(9000, 0.0)["state"], "on_task")
-        self.assertEqual(det.update(10000, 0.0)["state"], "on_task")
-        rearm_info = det.update(11000, 0.0)
-        self.assertEqual(rearm_info["state"], "strayed")
-        self.assertTrue(rearm_info["alert"])
+        # Straying again re-arms and fires a new one-shot alert
+        det.update(10000, False)
+        rearm = det.update(15000, False)
+        self.assertEqual(rearm["state"], "strayed")
+        self.assertTrue(rearm["alert"])
 
-    def test_gap_greater_than_hyst_ms_resets_above_since(self):
-        det = Detector(enter=0.80, exit=0.60, hyst=5.0, hyst_samples=3,
-                       evidence_enter=0.5, alpha=0.0, tau=60.0)
-        # t=0: D=1.0 >= 0.80 -> above_since = 0
-        self.assertEqual(det.update(0, 0.0)["state"], "on_task")
-        # t=2000: gap 2000 <= 5000 -> above_since remains 0
-        self.assertEqual(det.update(2000, 0.0)["state"], "on_task")
-        # Jump to t=7001: gap 5001 > 5000 -> resets above_since to 7001, stays on_task
-        info = det.update(7001, 0.0)
+    def test_gap_reset_resets_off_since_and_on_count(self):
+        # Gap > grace_sec * 1000 ms resets _off_since
+        det = Detector(grace_sec=5.0, recover_samples=2)
+        det.update(0, False)
+        det.update(2000, False)
+        # Jump 5001 ms (> 5000 ms) -> resets _off_since to 7001
+        info = det.update(7001, False)
         self.assertEqual(info["state"], "on_task")
-        # At t=12001 (5.0s after 7001), transitions to strayed
-        info = det.update(12001, 0.0)
+        self.assertEqual(info["off_task_sec"], 0.0)
+        self.assertFalse(info["alert"])
+        # Needs full 5.0s from 7001 to stray
+        self.assertEqual(det.update(11001, False)["state"], "on_task")
+        info = det.update(12001, False)
         self.assertEqual(info["state"], "strayed")
         self.assertTrue(info["alert"])
 
-    def test_gap_greater_than_hyst_ms_resets_below_count(self):
-        det = Detector(enter=0.80, exit=0.60, hyst=5.0, hyst_samples=3,
-                       evidence_enter=0.5, alpha=0.0, tau=60.0)
-        det.update(0, 0.0)
-        det.update(5000, 0.0)
+        # Gap > grace_sec * 1000 ms resets _on_count while recovering
+        det.update(13001, True)
+        self.assertEqual(det._on_count, 1)
         self.assertEqual(det.state, "strayed")
+        # Jump 5001 ms -> resets _on_count to 0 before incrementing to 1
+        info = det.update(18002, True)
+        self.assertEqual(det._on_count, 1)
+        self.assertEqual(info["state"], "strayed")
+        # Next consecutive sample reaches recover_samples=2
+        info = det.update(19002, True)
+        self.assertEqual(info["state"], "on_task")
 
-        # 2 consecutive samples below exit
-        self.assertEqual(det.update(6000, 1.0)["state"], "strayed")
-        self.assertEqual(det.update(7000, 1.0)["state"], "strayed")
+    def test_default_grace_sec_and_set_grace_live(self):
+        det = Detector()
+        self.assertEqual(det.grace_sec, 30.0)
 
-        # Gap > 5000 ms resets below_count to 0 before incrementing to 1
-        self.assertEqual(det.update(12001, 1.0)["state"], "strayed")
-        # Needs 2 more consecutive samples to reach 3
-        self.assertEqual(det.update(13001, 1.0)["state"], "strayed")
-        self.assertEqual(det.update(14001, 1.0)["state"], "on_task")
+        det.update(0, False)
+        info = det.update(20000, False)
+        self.assertEqual(info["state"], "on_task")
+        self.assertFalse(info["alert"])
+
+        det.set_grace(60.0)
+        self.assertEqual(det.grace_sec, 60.0)
+
+        # At 35s off-task, old 30s default would have strayed; live 60s stays on_task
+        info = det.update(35000, False)
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["off_task_sec"], 35.0)
+        self.assertFalse(info["alert"])
+
+        # At 60s off-task, transitions to strayed and alerts
+        info = det.update(60000, False)
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+
+        # Negative grace_sec clamps to 0.0
+        det.set_grace(-5.0)
+        self.assertEqual(det.grace_sec, 0.0)
+
+    def test_phase_transitions_and_grace_sec_in_dict(self):
+        det = Detector(grace_sec=8.0, recover_samples=2)
+
+        # Initial on_task -> phase="on_task", grace_sec=8.0
+        info = det.update(0, True, reason="editor")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["phase"], "on_task")
+        self.assertEqual(info["grace_sec"], 8.0)
+
+        # Off-task while off_task_sec < grace_sec -> state="on_task", phase="grace"
+        for t in (1000, 4000, 8000):
+            info = det.update(t, False, reason="browser")
+            self.assertEqual(info["state"], "on_task")
+            self.assertEqual(info["phase"], "grace")
+            self.assertEqual(info["grace_sec"], 8.0)
+
+        # At off_task_sec >= grace_sec (9000 - 1000 = 8.0s) -> state="strayed", phase="strayed"
+        info = det.update(9000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertEqual(info["phase"], "strayed")
+        self.assertEqual(info["grace_sec"], 8.0)
+
+        # Partial recovery (1 of 2 samples) keeps state="strayed", phase="strayed"
+        info = det.update(10000, True, reason="editor")
+        self.assertEqual(info["state"], "strayed")
+        self.assertEqual(info["phase"], "strayed")
+
+        # Complete recovery (2 of 2 samples) -> state="on_task", phase="on_task"
+        info = det.update(11000, True, reason="editor")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["phase"], "on_task")
+
+        # Live set_grace updates grace_sec in returned dict
+        det.set_grace(12.0)
+        info = det.update(12000, False, reason="browser")
+        self.assertEqual(info["phase"], "grace")
+        self.assertEqual(info["grace_sec"], 12.0)
 
 
 if __name__ == "__main__":

@@ -25,14 +25,20 @@ class _CliTempStateMixin:
         self.state_dir = os.path.join(self._tmpdir.name, "state")
         self.state_file = os.path.join(self.state_dir, "state.json")
         self.log_file = os.path.join(self.state_dir, "log.jsonl")
+        self.rules_file = os.path.join(self.state_dir, "rules.json")
         patcher = mock.patch.multiple(
             cli,
             _STATE_DIR=self.state_dir,
             _STATE_FILE=self.state_file,
             _LOG_FILE=self.log_file,
         )
+        rules_patcher = mock.patch.object(
+            cli.RuleStore, "DEFAULT_PATH", self.rules_file
+        )
         patcher.start()
+        rules_patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(rules_patcher.stop)
 
 
 class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
@@ -60,10 +66,10 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             "idle_ms": 500,
         }
         info = {
-            "affinity": 0.45678,
-            "D": 0.32109,
-            "E": 0.12345,
             "state": "on_task",
+            "on_task": True,
+            "off_task_sec": 0.0,
+            "reason": "Matched goal keyword 'editor'",
             "alert": False,
         }
         cli._write_state(sample, info)
@@ -82,10 +88,10 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(parsed["cwd"], "/tmp/proj")
         self.assertEqual(parsed["win_id"], "0x2a")
         self.assertEqual(parsed["idle_ms"], 500)
-        self.assertEqual(parsed["affinity"], 0.4568)
-        self.assertEqual(parsed["D"], 0.3211)
-        self.assertEqual(parsed["E"], 0.1235)
         self.assertEqual(parsed["state"], "on_task")
+        self.assertTrue(parsed["on_task"])
+        self.assertEqual(parsed["off_task_sec"], 0.0)
+        self.assertEqual(parsed["reason"], "Matched goal keyword 'editor'")
         self.assertFalse(parsed["alert"])
 
     def test_write_state_and_cmd_status_human_readable(self):
@@ -99,10 +105,10 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             "idle_ms": 2500,
         }
         info = {
-            "affinity": 0.45678,
-            "D": 0.32109,
-            "E": 0.12345,
             "state": "on_task",
+            "on_task": True,
+            "off_task_sec": 0.0,
+            "reason": "Matched goal keyword 'editor'",
             "alert": False,
         }
         cli._write_state(sample, info)
@@ -116,10 +122,9 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("On task", out)
         self.assertIn("editor.py", out)
         self.assertIn("code (class: Code)", out)
+        self.assertIn("Why:", out)
+        self.assertIn("Matched goal keyword 'editor'", out)
         self.assertIn("2.5 s", out)
-        self.assertIn("0.457", out)
-        self.assertIn("0.321", out)
-        self.assertIn("0.123", out)
         self.assertIn("Alert:", out)
         self.assertIn("no", out)
         self.assertIn("Last updated:", out)
@@ -133,10 +138,10 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             "class": "firefox",
             "proc": "firefox",
             "idle_ms": 1000,
-            "affinity": 0.0,
-            "D": 0.9,
-            "E": 1.2,
             "state": "strayed",
+            "on_task": False,
+            "off_task_sec": 12.0,
+            "reason": "Distraction detected: youtube",
             "alert": True,
         }
         with open(self.state_file, "w") as f:
@@ -147,7 +152,8 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["status"])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
-        self.assertIn("Strayed", out)
+        self.assertIn("Distracted", out)
+        self.assertIn("Distraction detected: youtube", out)
         self.assertIn("yes", out)
         self.assertIn("stale:", out)
 
@@ -316,7 +322,10 @@ class TestHelp(unittest.TestCase):
 
         start_help = " ".join(self._capture_help(cli.main, ["start", "--help"]).split())
         self.assertIn("Sample the active X11 window", start_help)
-        self.assertIn("--evidence-enter", start_help)
+        self.assertIn("--grace", start_help)
+        self.assertIn("--hyst", start_help)
+        self.assertIn("Seconds continuously off-task before alerting", start_help)
+        self.assertIn("default: 30.0", start_help)
         self.assertIn("default: 1.0", start_help)
         self.assertIn("examples:", start_help)
 
@@ -329,6 +338,12 @@ class TestHelp(unittest.TestCase):
         self.assertIn("--lines", log_help)
         self.assertIn("default: 10", log_help)
         self.assertIn("examples:", log_help)
+
+        rules_help = " ".join(self._capture_help(cli.main, ["rules", "--help"]).split())
+        self.assertIn("list", rules_help)
+        self.assertIn("trust", rules_help)
+        self.assertIn("flag", rules_help)
+        self.assertIn("remove", rules_help)
 
     def test_gui_help_contains_descriptions(self):
         gui_help = " ".join(self._capture_help(gui.main, ["--help"]).split())
@@ -412,25 +427,29 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         timestamps = [1000.0, 1001.0, 1002.0, 1003.0, 1004.0]
 
         rc, out, _err, notify_mock, bell_mock = self._run_start(
-            ["start", "--task", "python coding", "--hyst", "2.0", "--notify", "--sound"],
+            ["start", "--task", "python coding", "--grace", "2.0", "--notify", "--sound"],
             samples,
             timestamps,
         )
 
         self.assertEqual(rc, 0)
-        self.assertIn("state: strayed", out)
+        self.assertIn("state: strayed —", out)
         notify_mock.assert_called_once()
         bell_mock.assert_called_once_with()
 
         with open(self.state_file) as f:
             state = json.load(f)
         self.assertEqual(state["state"], "strayed")
+        self.assertFalse(state["on_task"])
+        self.assertGreaterEqual(state["off_task_sec"], 2.0)
+        self.assertIn("youtube", state["reason"].lower())
 
         with open(self.log_file) as f:
             records = [json.loads(line) for line in f]
         self.assertEqual(len(records), 5)
         self.assertEqual(sum(1 for r in records if r["alert"]), 1)
         self.assertTrue(any(r["state"] == "strayed" and r["alert"] for r in records))
+        self.assertTrue(all("reason" in r and "on_task" in r and "off_task_sec" in r for r in records))
 
     def test_start_on_task_stays_on_task_without_alerts(self):
         on_task = {
@@ -446,7 +465,7 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         timestamps = [1000.0, 1001.0, 1002.0, 1003.0, 1004.0]
 
         rc, out, _err, notify_mock, bell_mock = self._run_start(
-            ["start", "--task", "python coding", "--hyst", "2.0", "--notify", "--sound"],
+            ["start", "--task", "python coding", "--grace", "2.0", "--notify", "--sound"],
             samples,
             timestamps,
         )
@@ -459,6 +478,8 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         with open(self.state_file) as f:
             state = json.load(f)
         self.assertEqual(state["state"], "on_task")
+        self.assertTrue(state["on_task"])
+        self.assertEqual(state["off_task_sec"], 0.0)
         self.assertFalse(state["alert"])
 
         with open(self.log_file) as f:
@@ -518,7 +539,7 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
             "idle_ms": 50,
         }
         rc, out, _err, _notify_mock, _bell_mock = self._run_start(
-            ["start", "--task", "python coding", "--interval", "2", "--notify"],
+            ["start", "--task", "python coding", "--interval", "2", "--grace", "5", "--notify"],
             [on_task],
             [1000.0],
         )
@@ -527,6 +548,7 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("focus-guard: started", out)
         self.assertIn("coding, python", out)
         self.assertIn("interval=2s", out)
+        self.assertIn("grace=5s", out)
         self.assertIn("notify=on", out)
         self.assertIn("sound=off", out)
 
@@ -569,10 +591,8 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
                 "start",
                 "--task",
                 "python coding",
-                "--hyst",
+                "--grace",
                 "1.0",
-                "--evidence-enter",
-                "3.5",
                 "--notify",
                 "--sound",
             ],
@@ -581,8 +601,8 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         )
 
         self.assertEqual(rc, 0)
-        self.assertIn("state: strayed", out)
-        self.assertIn("alert: strayed from task 'python coding'", out)
+        self.assertIn("state: strayed —", out)
+        self.assertIn("alert: strayed from task 'python coding' —", out)
         self.assertEqual(err, "")
         notify_mock.assert_called_once()
         bell_mock.assert_called_once_with()
@@ -613,6 +633,76 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         bell_mock.assert_called_once_with()
         self.assertIn("desktop notification failed", err)
         self.assertIn("alert sound failed", err)
+
+
+class TestRules(_CliTempStateMixin, unittest.TestCase):
+    def test_rules_no_action_returns_1(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules"])
+        self.assertEqual(rc, 1)
+        self.assertIn("list", out.getvalue())
+
+    def test_rules_list_empty(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "list"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("Trusted apps: (none)", text)
+        self.assertIn("Flagged apps: (none)", text)
+        self.assertIn("Trusted keywords: (none)", text)
+        self.assertIn("Flagged keywords: (none)", text)
+
+    def test_rules_trust_flag_list_and_remove(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "trust", "Code"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Trusted app: code", out.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "flag", "Discord"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Flagged app: discord", out.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "list"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("Trusted apps: code", text)
+        self.assertIn("Flagged apps: discord", text)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "remove", "trusted_apps", "Code"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Removed from trusted_apps: code", out.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "list"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Trusted apps: (none)", out.getvalue())
+        self.assertIn("Flagged apps: discord", out.getvalue())
+
+    def test_rules_remove_missing_returns_1(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = cli.main(["rules", "remove", "flagged_apps", "nonexistent"])
+        self.assertEqual(rc, 1)
+        self.assertIn("rule not found", err.getvalue())
+
+    def test_rules_empty_app_returns_1(self):
+        for action in ("trust", "flag"):
+            with self.subTest(action=action):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = cli.main(["rules", action, "   "])
+                self.assertEqual(rc, 1)
+                self.assertIn("must not be empty", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -1,8 +1,20 @@
 """Unit tests for focus_guard.matcher."""
 
+import os
+import tempfile
 import unittest
 
-from focus_guard.matcher import Affinity, DriftModel, Task, tokenize
+from focus_guard.matcher import (
+    APP_ALIASES,
+    DISTRACTION_KEYWORDS,
+    STOPWORDS,
+    Affinity,
+    DriftModel,
+    Evaluator,
+    RuleStore,
+    Task,
+    tokenize,
+)
 
 
 class TestTokenize(unittest.TestCase):
@@ -21,13 +33,26 @@ class TestTokenize(unittest.TestCase):
 class TestTask(unittest.TestCase):
     def test_string_deduplication_and_sorting(self):
         task = Task("Python focus, python! Guard")
-        self.assertEqual(task.tokens, ["focus", "guard", "python"])
-        self.assertEqual(task.keywords, {"focus", "guard", "python"})
+        self.assertEqual(task.raw, "Python focus, python! Guard")
+        self.assertEqual(task.all_tokens, ["focus", "guard", "python"])
+        self.assertEqual(task.tokens, ["guard", "python"])
+        self.assertEqual(task.keywords, {"guard", "python"})
+
+    def test_stopword_stripping_and_fallback(self):
+        task = Task("be in the antigravity terminal")
+        self.assertEqual(task.tokens, ["antigravity", "terminal"])
+        self.assertEqual(task.keywords, {"antigravity", "terminal"})
+
+        # Fallback to all_tokens when every token is a stopword
+        all_stop = Task("be in the")
+        self.assertEqual(all_stop.tokens, ["be", "in", "the"])
+        self.assertEqual(all_stop.keywords, {"be", "in", "the"})
 
     def test_list_and_tuple_inputs(self):
         from_list = Task(["Terminal", "python", "terminal", "GTK3"])
         from_tuple = Task(("Terminal", "python", "terminal", "GTK3"))
         expected = ["gtk3", "python", "terminal"]
+        self.assertEqual(from_list.raw, "Terminal python terminal GTK3")
         self.assertEqual(from_list.tokens, expected)
         self.assertEqual(from_tuple.tokens, expected)
         self.assertEqual(from_list.keywords, set(expected))
@@ -35,6 +60,8 @@ class TestTask(unittest.TestCase):
     def test_none_and_empty(self):
         for empty in (None, "", []):
             task = Task(empty)
+            self.assertEqual(task.raw, "")
+            self.assertEqual(task.all_tokens, [])
             self.assertEqual(task.tokens, [])
             self.assertEqual(task.keywords, set())
 
@@ -62,11 +89,11 @@ class TestAffinity(unittest.TestCase):
         self.assertAlmostEqual(aff({}), 0.0)
 
     def test_partial_matches_across_fields(self):
-        aff = Affinity(Task("python focus"))
+        aff = Affinity(Task("python guard"))
         sample = {
             "title": "Python Docs",         # 1/2 -> 0.45 * 0.5 = 0.225
-            "proc": "python focus",         # 2/2 -> 0.35 * 1.0 = 0.350
-            "cwd": "/home/omar/focus",      # 1/2 -> 0.10 * 0.5 = 0.050
+            "proc": "python guard",         # 2/2 -> 0.35 * 1.0 = 0.350
+            "cwd": "/home/omar/guard",      # 1/2 -> 0.10 * 0.5 = 0.050
             "url": "https://example.com",   # 0/2 -> 0.0
         }
         self.assertAlmostEqual(aff(sample), 0.625)
@@ -122,6 +149,207 @@ class TestDriftModel(unittest.TestCase):
             model.observe(i * 1000, 0.1 * i)
         self.assertEqual(len(model._ring), 5)
         self.assertEqual([t for t, _ in model._ring], [5000, 6000, 7000, 8000, 9000])
+
+
+class TestRuleStore(unittest.TestCase):
+    def test_missing_and_invalid_json_handled_gracefully(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "nested", "rules.json")
+            store = RuleStore(path)
+            self.assertEqual(
+                store.list_rules(),
+                {
+                    "trusted_apps": [],
+                    "flagged_apps": [],
+                    "trusted_keywords": [],
+                    "flagged_keywords": [],
+                },
+            )
+
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{invalid json")
+            store2 = RuleStore(path)
+            self.assertEqual(store2.list_rules()["trusted_apps"], [])
+
+    def test_persistence_normalization_and_removal(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            store.trust_app("  Xfce4-Terminal ")
+            store.trust_app("alacritty")
+            store.trust_app("ALACRITTY")
+            store.flag_app("Steam")
+            store.trust_keyword("Docs")
+            store.flag_keyword("Reddit")
+
+            reloaded = RuleStore(path)
+            self.assertEqual(
+                reloaded.list_rules(),
+                {
+                    "trusted_apps": ["alacritty", "xfce4-terminal"],
+                    "flagged_apps": ["steam"],
+                    "trusted_keywords": ["docs"],
+                    "flagged_keywords": ["reddit"],
+                },
+            )
+
+            self.assertTrue(reloaded.remove_rule("trusted_apps", "ALACRITTY"))
+            self.assertFalse(reloaded.remove_rule("trusted_apps", "missing"))
+            reloaded2 = RuleStore(path)
+            self.assertEqual(
+                reloaded2.list_rules()["trusted_apps"], ["xfce4-terminal"]
+            )
+
+
+class TestEvaluator(unittest.TestCase):
+    def setUp(self):
+        self.ev = Evaluator()
+
+    def test_empty_task_returns_default_on_task(self):
+        res = self.ev.evaluate(Task(None), {"title": "YouTube", "proc": "firefox"})
+        self.assertTrue(res["on_task"])
+        self.assertEqual(res["score"], 1.0)
+        self.assertEqual(res["matched_by"], "default")
+
+    def test_exact_user_bug_antigravity_terminal(self):
+        task = Task("be in the antigravity terminal")
+        sample = {
+            "proc": "xfce4-terminal",
+            "cls": "Xfce4-terminal",
+            "title": "Terminal - OC",
+        }
+        res = self.ev.evaluate(task, sample)
+        self.assertTrue(res["on_task"])
+        self.assertEqual(res["score"], 1.0)
+        self.assertEqual(res["matched_by"], "goal_match")
+
+    def test_prefix_matching(self):
+        task = Task("python")
+        res = self.ev.evaluate(task, {"proc": "python3", "title": "script"})
+        self.assertTrue(res["on_task"])
+        self.assertEqual(res["matched_by"], "goal_match")
+
+    def test_app_aliases(self):
+        task = Task("terminal")
+        res = self.ev.evaluate(
+            task, {"proc": "alacritty", "cls": "Alacritty", "title": "bash"}
+        )
+        self.assertTrue(res["on_task"])
+        self.assertEqual(res["matched_by"], "goal_match")
+
+    def test_expanded_app_aliases(self):
+        for goal_word in ("terminal", "cli", "shell", "console"):
+            res = self.ev.evaluate(
+                Task(goal_word),
+                {"proc": "wezterm", "cls": "org.wezfurlong.wezterm", "title": "zsh"},
+            )
+            self.assertTrue(res["on_task"])
+            self.assertEqual(res["matched_by"], "goal_match")
+
+        for goal_word in ("docs", "writing", "notes"):
+            for proc in ("obsidian", "libreoffice", "libreoffice-writer"):
+                res = self.ev.evaluate(
+                    Task(goal_word),
+                    {"proc": proc, "cls": proc, "title": "Draft"},
+                )
+                self.assertTrue(res["on_task"])
+                self.assertEqual(res["matched_by"], "goal_match")
+
+        res_agy = self.ev.evaluate(
+            Task("antigravity"),
+            {"proc": "agy", "cls": "agy", "title": "Workspace"},
+        )
+        self.assertTrue(res_agy["on_task"])
+        self.assertEqual(res_agy["matched_by"], "goal_match")
+
+    def test_normalized_app_rule_matching(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = RuleStore(os.path.join(tmpdir, "rules.json"))
+            store.flag_app("firefox")
+            res_esr = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox-esr", "cls": "Firefox-esr", "title": "Docs"},
+                rules=store,
+            )
+            self.assertFalse(res_esr["on_task"])
+            self.assertEqual(res_esr["matched_by"], "user_rule")
+
+            store.trust_app("xfce4-terminal")
+            res_term = self.ev.evaluate(
+                Task("writing"),
+                {"proc": "xfce4_terminal", "cls": "Xfce4-terminal", "title": "vim"},
+                rules=store,
+            )
+            self.assertTrue(res_term["on_task"])
+            self.assertEqual(res_term["matched_by"], "user_rule")
+
+            # Short app rule must not false-match unrelated substring
+            store.flag_app("st")
+            res_steam = self.ev.evaluate(
+                Task("steam"),
+                {"proc": "steam", "cls": "Steam", "title": "Library"},
+                rules=store,
+            )
+            self.assertTrue(res_steam["on_task"])
+            self.assertEqual(res_steam["matched_by"], "goal_match")
+
+    def test_distraction_keywords_flag_vs_allowed_in_goal(self):
+        yt_sample = {
+            "proc": "firefox",
+            "cls": "firefox",
+            "title": "Funny Cats - YouTube",
+        }
+        res_off = self.ev.evaluate(Task("python coding"), yt_sample)
+        self.assertFalse(res_off["on_task"])
+        self.assertEqual(res_off["score"], 0.0)
+        self.assertEqual(res_off["matched_by"], "builtin_distraction")
+
+        res_on = self.ev.evaluate(Task("watch youtube tutorial"), yt_sample)
+        self.assertTrue(res_on["on_task"])
+        self.assertEqual(res_on["matched_by"], "goal_match")
+
+    def test_rule_precedence_over_goal_and_distractions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = RuleStore(os.path.join(tmpdir, "rules.json"))
+            # Flagged app overrides matching goal
+            store.flag_app("xfce4-terminal")
+            res = self.ev.evaluate(
+                Task("terminal"),
+                {"proc": "xfce4-terminal", "title": "Terminal"},
+                rules=store,
+            )
+            self.assertFalse(res["on_task"])
+            self.assertEqual(res["matched_by"], "user_rule")
+
+            # Trusted app overrides built-in distraction
+            store.trust_app("firefox")
+            res_yt = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox", "title": "YouTube"},
+                rules=store,
+            )
+            self.assertTrue(res_yt["on_task"])
+            self.assertEqual(res_yt["matched_by"], "user_rule")
+
+            # Flagged app takes precedence over trusted app
+            store.flag_app("firefox")
+            res_both = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox", "title": "Python Docs"},
+                rules=store,
+            )
+            self.assertFalse(res_both["on_task"])
+            self.assertEqual(res_both["matched_by"], "user_rule")
+
+    def test_no_match(self):
+        res = self.ev.evaluate(
+            Task("rust compiler"),
+            {"proc": "spotify", "cls": "Spotify", "title": "Liked Songs"},
+        )
+        self.assertFalse(res["on_task"])
+        self.assertEqual(res["score"], 0.0)
+        self.assertEqual(res["matched_by"], "no_match")
 
 
 if __name__ == "__main__":

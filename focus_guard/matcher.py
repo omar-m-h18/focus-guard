@@ -1,8 +1,56 @@
-"""Task affinity via keyword matching and the drift math (EWMA + decay)."""
+"""Task affinity, rule-based evaluation, and drift math (EWMA + decay)."""
 
+import json
+import os
 import re
+import tempfile
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_SEP_RE = re.compile(r"[-_.]+")
+
+STOPWORDS = frozenset({
+    "a", "am", "an", "and", "are", "at", "be", "doing", "focus", "for",
+    "goal", "in", "is", "my", "of", "on", "or", "stay", "the", "to", "with",
+})
+
+_TERMINAL_APPS = (
+    "xfce4-terminal", "gnome-terminal", "konsole", "alacritty", "kitty",
+    "xterm", "tilix", "urxvt", "terminator", "wezterm", "st",
+)
+_EDITOR_APPS = (
+    "code", "vscodium", "vim", "nvim", "emacs", "sublime_text", "gedit",
+    "kate", "nano",
+)
+_BROWSER_APPS = (
+    "firefox", "chromium", "google-chrome", "brave", "brave-browser",
+)
+_DOCS_APPS = (
+    "libreoffice", "soffice.bin", "obsidian", "gedit", "mousepad",
+    "notion", "typora",
+)
+_ANTIGRAVITY_APPS = ("agy", "antigravity")
+
+APP_ALIASES = {
+    "terminal": _TERMINAL_APPS,
+    "cli": _TERMINAL_APPS,
+    "shell": _TERMINAL_APPS,
+    "console": _TERMINAL_APPS,
+    "code": _EDITOR_APPS,
+    "coding": _EDITOR_APPS,
+    "programming": _EDITOR_APPS,
+    "editor": _EDITOR_APPS,
+    "browser": _BROWSER_APPS,
+    "web": _BROWSER_APPS,
+    "docs": _DOCS_APPS,
+    "writing": _DOCS_APPS,
+    "notes": _DOCS_APPS,
+    "antigravity": _ANTIGRAVITY_APPS,
+}
+
+DISTRACTION_KEYWORDS = (
+    "youtube", "reddit", "tiktok", "instagram", "twitter",
+    "netflix", "twitch", "facebook", "9gag",
+)
 
 
 def tokenize(text):
@@ -13,17 +61,273 @@ def tokenize(text):
 
 
 class Task:
-    """A task is a set of keyword tokens."""
+    """A task is a set of meaningful keyword tokens parsed from a goal string."""
 
     def __init__(self, keywords):
         if keywords is None:
-            keywords = ""
-        if isinstance(keywords, (list, tuple)):
+            text = ""
+        elif isinstance(keywords, (list, tuple)):
             text = " ".join(str(k) for k in keywords)
         else:
             text = str(keywords)
-        self.tokens = sorted(set(tokenize(text)))
+        self.raw = text
+        self.all_tokens = sorted(set(tokenize(text)))
+        filtered = [t for t in self.all_tokens if t not in STOPWORDS]
+        self.tokens = filtered if filtered else list(self.all_tokens)
         self.keywords = set(self.tokens)
+
+
+class RuleStore:
+    """Persistent JSON store for user-defined app and keyword rules."""
+
+    DEFAULT_PATH = os.path.expanduser("~/.local/state/focus-guard/rules.json")
+    RULE_KINDS = (
+        "trusted_apps",
+        "flagged_apps",
+        "trusted_keywords",
+        "flagged_keywords",
+    )
+
+    def __init__(self, path=None):
+        if path is None:
+            self.path = self.DEFAULT_PATH
+        else:
+            self.path = os.path.expanduser(os.fspath(path))
+        self._rules = self._empty_rules()
+        self.load()
+
+    @classmethod
+    def _empty_rules(cls):
+        return {kind: [] for kind in cls.RULE_KINDS}
+
+    @staticmethod
+    def _normalize(value):
+        if value is None:
+            return ""
+        return str(value).strip().lower()
+
+    def load(self):
+        """Load rules from disk, falling back to empty rules on missing/invalid JSON."""
+        data = None
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError, TypeError):
+                data = None
+
+        rules = self._empty_rules()
+        if isinstance(data, dict):
+            for kind in self.RULE_KINDS:
+                items = data.get(kind)
+                if isinstance(items, list):
+                    cleaned = {
+                        norm for norm in (self._normalize(x) for x in items) if norm
+                    }
+                    rules[kind] = sorted(cleaned)
+        self._rules = rules
+        return self.list_rules()
+
+    def save(self):
+        """Atomically persist rules to disk via tempfile + os.replace."""
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=parent or ".", prefix=".rules_", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self._rules, f, indent=2, sort_keys=True)
+                f.write("\n")
+            os.replace(tmp_path, self.path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    def _add_rule(self, kind, value):
+        norm = self._normalize(value)
+        if not norm:
+            return False
+        items = set(self._rules[kind])
+        if norm not in items:
+            items.add(norm)
+            self._rules[kind] = sorted(items)
+            self.save()
+        return True
+
+    def trust_app(self, name):
+        """Add an app name/class to trusted_apps."""
+        return self._add_rule("trusted_apps", name)
+
+    def flag_app(self, name):
+        """Add an app name/class to flagged_apps."""
+        return self._add_rule("flagged_apps", name)
+
+    def trust_keyword(self, kw):
+        """Add a keyword to trusted_keywords."""
+        return self._add_rule("trusted_keywords", kw)
+
+    def flag_keyword(self, kw):
+        """Add a keyword to flagged_keywords."""
+        return self._add_rule("flagged_keywords", kw)
+
+    def remove_rule(self, kind, value):
+        """Remove a rule value from the given rule kind."""
+        if kind not in self.RULE_KINDS:
+            raise ValueError(f"Unknown rule kind: {kind}")
+        norm = self._normalize(value)
+        if norm in self._rules[kind]:
+            self._rules[kind] = [x for x in self._rules[kind] if x != norm]
+            self.save()
+            return True
+        return False
+
+    def list_rules(self):
+        """Return a copy of all rule lists."""
+        return {kind: list(self._rules[kind]) for kind in self.RULE_KINDS}
+
+
+class Evaluator:
+    """Evaluates whether an active window sample matches a Task and RuleStore."""
+
+    _SAMPLE_FIELDS = ("title", "cls", "proc", "cwd", "url")
+
+    @staticmethod
+    def _result(on_task, score, reason, matched_by):
+        return {
+            "on_task": on_task,
+            "score": score,
+            "reason": reason,
+            "matched_by": matched_by,
+        }
+
+    @staticmethod
+    def _normalize_app(name):
+        """Normalize app/process names by folding case and separators (-, _, .)."""
+        return _SEP_RE.sub(" ", name.strip().lower()).strip()
+
+    @classmethod
+    def _app_matches(cls, rule_app, app_names):
+        """Return True if rule_app matches any app name after separator normalization."""
+        norm_rule = cls._normalize_app(rule_app)
+        if not norm_rule:
+            return False
+        compact_rule = norm_rule.replace(" ", "")
+        padded_rule = f" {norm_rule} "
+        for name in app_names:
+            norm_name = cls._normalize_app(name)
+            if not norm_name:
+                continue
+            if (
+                norm_rule == norm_name
+                or compact_rule == norm_name.replace(" ", "")
+                or padded_rule in f" {norm_name} "
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _keyword_in_text(kw, combined_text, combined_tokens):
+        kw_tokens = tokenize(kw)
+        if len(kw_tokens) == 1 and kw_tokens[0] == kw:
+            return kw in combined_tokens
+        return kw in combined_text
+
+    def evaluate(self, task, sample, rules=None):
+        """Evaluate sample against task and optional RuleStore/rule dict."""
+        if not task.tokens:
+            return self._result(True, 1.0, "No goal keywords set", "default")
+
+        sample = sample or {}
+        proc = (sample.get("proc") or "").strip().lower()
+        cls = (sample.get("cls") or "").strip().lower()
+        app_names = {n for n in (proc, cls) if n}
+
+        combined_text = " ".join(
+            str(sample.get(field) or "") for field in self._SAMPLE_FIELDS
+        ).lower()
+        window_tokens = set(tokenize(combined_text))
+
+        # 2) User RuleStore precedence
+        if rules is not None:
+            rule_dict = (
+                rules.list_rules() if hasattr(rules, "list_rules") else rules
+            )
+            for app in rule_dict.get("flagged_apps", ()):
+                if self._app_matches(app, app_names):
+                    return self._result(
+                        False, 0.0, f"Flagged app: {app}", "user_rule"
+                    )
+            for app in rule_dict.get("trusted_apps", ()):
+                if self._app_matches(app, app_names):
+                    return self._result(
+                        True, 1.0, f"Trusted app: {app}", "user_rule"
+                    )
+            for kw in rule_dict.get("flagged_keywords", ()):
+                if self._keyword_in_text(kw, combined_text, window_tokens):
+                    return self._result(
+                        False, 0.0, f"Flagged keyword: {kw}", "user_rule"
+                    )
+            for kw in rule_dict.get("trusted_keywords", ()):
+                if self._keyword_in_text(kw, combined_text, window_tokens):
+                    return self._result(
+                        True, 1.0, f"Trusted keyword: {kw}", "user_rule"
+                    )
+
+        # 3) Built-in distraction keywords (unless explicitly part of the goal)
+        for kw in DISTRACTION_KEYWORDS:
+            if kw in task.keywords:
+                continue
+            if kw in window_tokens:
+                return self._result(
+                    False,
+                    0.0,
+                    f"Distraction detected: {kw}",
+                    "builtin_distraction",
+                )
+
+        # 4) Goal intent match (exact token, prefix >= 3, or APP_ALIASES)
+        for kw in task.tokens:
+            if kw in window_tokens:
+                return self._result(
+                    True, 1.0, f"Matched goal keyword '{kw}'", "goal_match"
+                )
+            if len(kw) >= 3 and any(wt.startswith(kw) for wt in window_tokens):
+                return self._result(
+                    True,
+                    1.0,
+                    f"Matched goal keyword prefix '{kw}'",
+                    "goal_match",
+                )
+            aliases = APP_ALIASES.get(kw)
+            if aliases and any(self._app_matches(alias, app_names) for alias in aliases):
+                matched_app = proc or cls
+                return self._result(
+                    True,
+                    1.0,
+                    f"App '{matched_app}' matches goal '{kw}'",
+                    "goal_match",
+                )
+
+        # 5) No match
+        label = (
+            (sample.get("title") or "").strip()
+            or (sample.get("proc") or "").strip()
+            or (sample.get("cls") or "").strip()
+            or "window"
+        )
+        goal_label = task.raw or " ".join(task.tokens)
+        return self._result(
+            False,
+            0.0,
+            f"'{label}' doesn't match goal '{goal_label}'",
+            "no_match",
+        )
 
 
 def _kappa(task, text):

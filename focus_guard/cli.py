@@ -1,4 +1,4 @@
-"""focus-guard CLI: start / status / log."""
+"""focus-guard CLI: start / status / log / rules."""
 
 import argparse
 import collections
@@ -11,7 +11,7 @@ import time
 
 from . import signals
 from .detector import Detector
-from .matcher import Affinity, Task
+from .matcher import Evaluator, RuleStore, Task
 from .notifier import bell, notify
 
 _STATE_DIR = os.path.expanduser("~/.local/state/focus-guard")
@@ -23,8 +23,8 @@ def _ensure_dirs():
     os.makedirs(_STATE_DIR, exist_ok=True)
 
 
-def _write_state(sample, info):
-    data = {
+def _build_record(sample, info):
+    return {
         "ts": time.time(),
         "title": sample.get("title"),
         "class": sample.get("cls"),
@@ -32,12 +32,16 @@ def _write_state(sample, info):
         "cwd": sample.get("cwd"),
         "win_id": sample.get("win_id"),
         "idle_ms": sample.get("idle_ms"),
-        "affinity": round(info["affinity"], 4),
-        "D": round(info["D"], 4),
-        "E": round(info["E"], 4),
         "state": info["state"],
+        "on_task": bool(info["on_task"]),
+        "off_task_sec": round(info["off_task_sec"], 2),
+        "reason": info.get("reason") or "",
         "alert": bool(info["alert"]),
     }
+
+
+def _write_state(sample, info):
+    data = _build_record(sample, info)
     fd, tmp = tempfile.mkstemp(dir=_STATE_DIR, prefix=".state.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -54,15 +58,7 @@ def _write_state(sample, info):
 
 
 def _log(sample, info):
-    rec = {
-        "ts": time.time(),
-        "title": sample.get("title"),
-        "state": info["state"],
-        "affinity": round(info["affinity"], 4),
-        "D": round(info["D"], 4),
-        "E": round(info["E"], 4),
-        "alert": bool(info["alert"]),
-    }
+    rec = _build_record(sample, info)
     with open(_LOG_FILE, "a") as f:
         f.write(json.dumps(rec) + "\n")
 
@@ -87,13 +83,9 @@ def cmd_start(args):
     if not task.tokens:
         print("focus-guard: --task must contain at least one keyword", file=sys.stderr)
         return 1
-    aff = Affinity(task)
-    detector = Detector(
-        enter=args.enter,
-        exit=args.exit,
-        hyst=args.hyst,
-        evidence_enter=args.evidence_enter,
-    )
+    ev = Evaluator()
+    rule_store = RuleStore()
+    detector = Detector(grace_sec=args.grace)
     interval = args.interval if (args.interval is not None and args.interval > 0) else 1.0
     notify_on = args.notify
     sound_on = args.sound
@@ -113,7 +105,8 @@ def cmd_start(args):
     no_win = False
     print(
         f"focus-guard: started (keywords: {', '.join(task.tokens)}; "
-        f"interval={interval:g}s; notify={'on' if notify_on else 'off'}; "
+        f"interval={interval:g}s; grace={detector.grace_sec:g}s; "
+        f"notify={'on' if notify_on else 'off'}; "
         f"sound={'on' if sound_on else 'off'})"
     )
     while not stopped["flag"]:
@@ -125,16 +118,21 @@ def cmd_start(args):
                 print(f"[{time.strftime('%H:%M:%S')}] active: monitoring resumed")
                 was_idle = False
                 no_win = False
-            info = detector.update(time.time() * 1000.0, aff(sample))
+            verdict = ev.evaluate(task, sample, rules=rule_store)
+            info = detector.update(
+                time.time() * 1000.0, verdict["on_task"], reason=verdict["reason"]
+            )
             _write_state(sample, info)
             _log(sample, info)
+            reason = info.get("reason") or ""
+            suffix = f" — {reason}" if reason else ""
+            if info["state"] != last_state:
+                print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']}{suffix}")
             if info["alert"] and not last_alert:
-                msg = f"Strayed from task '{args.task}': {sample.get('title') or '(none)'}"
-                if info["state"] == last_state:
-                    print(
-                        f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}' "
-                        f"(affinity={info['affinity']:.2f}, D={info['D']:.2f}, E={info['E']:.3f})"
-                    )
+                print(
+                    f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
+                )
+                msg = f"Strayed from task '{args.task}': {reason or sample.get('title') or '(none)'}"
                 if notify_on and not notify("focus-guard", msg):
                     print(
                         "focus-guard: warning: desktop notification failed (notify-send unavailable or errored)",
@@ -145,9 +143,6 @@ def cmd_start(args):
                         "focus-guard: warning: alert sound failed (paplay or bell sound unavailable)",
                         file=sys.stderr,
                     )
-            if info["state"] != last_state:
-                print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']} "
-                      f"(affinity={info['affinity']:.2f}, D={info['D']:.2f}, E={info['E']:.3f})")
             last_alert = info["alert"]
             last_state = info["state"]
             _nap(stopped, interval)
@@ -166,12 +161,6 @@ def cmd_start(args):
             _nap(stopped, interval)
             continue
     print("focus-guard: stopped")
-
-
-def _format_num(value, fmt):
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return format(value, fmt)
-    return "unknown"
 
 
 def cmd_status(args):
@@ -196,7 +185,7 @@ def cmd_status(args):
 
     raw_state = data.get("state")
     if raw_state == "strayed":
-        state_str = "Strayed"
+        state_str = "Distracted"
     elif raw_state == "on_task":
         state_str = "On task"
     else:
@@ -205,15 +194,13 @@ def cmd_status(args):
     title = data.get("title") or "(none)"
     proc = data.get("proc") or "(none)"
     cls = data.get("class") or "(none)"
+    reason = data.get("reason") or "(none)"
     idle_ms = data.get("idle_ms")
     if isinstance(idle_ms, (int, float)) and not isinstance(idle_ms, bool):
         idle_str = f"{idle_ms / 1000.0:.1f} s"
     else:
         idle_str = "unknown"
 
-    affinity_str = _format_num(data.get("affinity"), ".3f")
-    d_str = _format_num(data.get("D"), ".3f")
-    e_str = _format_num(data.get("E"), ".3f")
     alert_str = "yes" if data.get("alert") else "no"
 
     ts = data.get("ts")
@@ -228,10 +215,8 @@ def cmd_status(args):
     print(f"State:        {state_str}")
     print(f"Window:       {title}")
     print(f"Process:      {proc} (class: {cls})")
+    print(f"Why:          {reason}")
     print(f"Idle:         {idle_str}")
-    print(f"Affinity:     {affinity_str}")
-    print(f"Drift (D):    {d_str}")
-    print(f"Evidence (E): {e_str}")
     print(f"Alert:        {alert_str}")
     print(f"Last updated: {updated_str}")
     return 0
@@ -279,6 +264,48 @@ def cmd_log(args):
     return 0
 
 
+def cmd_rules_list(_args):
+    rules = RuleStore().list_rules()
+    labels = (
+        ("trusted_apps", "Trusted apps"),
+        ("flagged_apps", "Flagged apps"),
+        ("trusted_keywords", "Trusted keywords"),
+        ("flagged_keywords", "Flagged keywords"),
+    )
+    for kind, label in labels:
+        items = rules.get(kind, [])
+        joined = ", ".join(items) if items else "(none)"
+        print(f"{label}: {joined}")
+    return 0
+
+
+def cmd_rules_trust(args):
+    if not RuleStore().trust_app(args.app):
+        print("focus-guard: app name must not be empty", file=sys.stderr)
+        return 1
+    print(f"Trusted app: {args.app.strip().lower()}")
+    return 0
+
+
+def cmd_rules_flag(args):
+    if not RuleStore().flag_app(args.app):
+        print("focus-guard: app name must not be empty", file=sys.stderr)
+        return 1
+    print(f"Flagged app: {args.app.strip().lower()}")
+    return 0
+
+
+def cmd_rules_remove(args):
+    if not RuleStore().remove_rule(args.kind, args.value):
+        print(
+            f"focus-guard: rule not found in {args.kind}: {args.value}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Removed from {args.kind}: {args.value.strip().lower()}")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="focus-guard",
@@ -289,7 +316,8 @@ def main(argv=None):
             "  focus-guard status\n"
             "  focus-guard status --json\n"
             "  focus-guard log --tail --lines 20\n"
-            "  focus-guard log --follow"
+            "  focus-guard log --follow\n"
+            "  focus-guard rules list"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -302,7 +330,7 @@ def main(argv=None):
         epilog=(
             "examples:\n"
             "  focus-guard start --task \"python terminal focus\" --notify --sound\n"
-            "  focus-guard start --task \"writing report\" --interval 2 --hyst 10"
+            "  focus-guard start --task \"writing report\" --interval 2 --grace 10"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -318,28 +346,12 @@ def main(argv=None):
         help="Sampling interval in seconds (> 0, default: 1.0)",
     )
     ps.add_argument(
-        "--enter",
-        type=float,
-        default=0.80,
-        help="Drift score D threshold in [0.0, 1.0] to enter strayed state (default: 0.80)",
-    )
-    ps.add_argument(
-        "--exit",
-        type=float,
-        default=0.60,
-        help="Drift score D threshold in [0.0, 1.0] to return to on_task state (default: 0.60)",
-    )
-    ps.add_argument(
+        "--grace",
         "--hyst",
+        dest="grace",
         type=float,
-        default=5.0,
-        help="Seconds D must remain >= --enter before marking strayed (default: 5.0)",
-    )
-    ps.add_argument(
-        "--evidence-enter",
-        type=float,
-        default=0.5,
-        help="Decayed evidence E threshold in [0.0, 1.0] to trigger an alert (default: 0.5)",
+        default=30.0,
+        help="Seconds continuously off-task before alerting (default: 30.0)",
     )
     ps.add_argument(
         "--notify",
@@ -406,6 +418,30 @@ def main(argv=None):
         help="Number of trailing lines to show with --tail (default: 10)",
     )
     pl.set_defaults(func=cmd_log)
+
+    pr = sub.add_parser(
+        "rules",
+        help="Manage trusted and flagged app/keyword rules",
+        description="List, add, or remove user-defined app and keyword rules.",
+    )
+    pr.set_defaults(func=lambda _args: (pr.print_help(), 1)[1])
+    rsub = pr.add_subparsers(dest="rules_cmd", metavar="ACTION", help="Rule actions")
+
+    pr_list = rsub.add_parser("list", help="List all trusted and flagged rules")
+    pr_list.set_defaults(func=cmd_rules_list)
+
+    pr_trust = rsub.add_parser("trust", help="Trust an app name or window class")
+    pr_trust.add_argument("app", help="App process name or WM_CLASS to trust")
+    pr_trust.set_defaults(func=cmd_rules_trust)
+
+    pr_flag = rsub.add_parser("flag", help="Flag an app name or window class as a distraction")
+    pr_flag.add_argument("app", help="App process name or WM_CLASS to flag")
+    pr_flag.set_defaults(func=cmd_rules_flag)
+
+    pr_remove = rsub.add_parser("remove", help="Remove a rule")
+    pr_remove.add_argument("kind", choices=RuleStore.RULE_KINDS, help="Rule category")
+    pr_remove.add_argument("value", help="Rule value to remove")
+    pr_remove.set_defaults(func=cmd_rules_remove)
 
     args = p.parse_args(argv)
     if not getattr(args, "func", None):

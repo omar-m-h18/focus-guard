@@ -1,14 +1,15 @@
 """focus-guard GTK3 GUI.
 
-Lets the user choose the task (keyword tokens) and shows live window
-samples, affinity, drift score D, evidence E, and on-task/strayed state.
-Alerts (notify + bell) are surfaced on strayed transitions, same as CLI.
+Lets the user set a plain-English goal, shows the current focus status with a
+"Why?" explanation, offers one-click "Trust this app" / "Flag as distraction"
+feedback, and logs recent activity in a collapsible expander.
 
 Requires: python3-gi (Gtk 3), and an X display. Run:
-    python3 -m focus_guard.gui --task "focus guard python" [--interval 1]
+    python3 -m focus_guard.gui --task "python coding" [--interval 1]
 """
 
 import argparse
+import os
 import queue
 import sys
 import threading
@@ -26,10 +27,63 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import signals  # noqa: E402
 from .detector import Detector  # noqa: E402
-from .matcher import Affinity, Task  # noqa: E402
+from .matcher import Evaluator, RuleStore, Task  # noqa: E402
 from .notifier import bell, notify  # noqa: E402
 
 MAX_ITEMS = 50
+GRACE_CHOICES = (15, 30, 45, 60)
+_HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused")
+_CSS = b"""
+.fg-card {
+    background-color: alpha(@theme_fg_color, 0.03);
+    border: 1px solid alpha(@theme_fg_color, 0.14);
+    border-radius: 8px;
+    padding: 12px;
+}
+.fg-badge {
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-weight: bold;
+    font-size: 1.15em;
+}
+.fg-on {
+    background-color: rgba(46, 160, 67, 0.16);
+    color: #1f7a34;
+}
+.fg-grace {
+    background-color: rgba(210, 153, 34, 0.20);
+    color: #9a6700;
+}
+.fg-strayed {
+    background-color: rgba(218, 54, 51, 0.18);
+    color: #b62324;
+}
+.fg-paused {
+    background-color: alpha(@theme_fg_color, 0.08);
+    color: alpha(@theme_fg_color, 0.72);
+}
+.fg-muted {
+    color: alpha(@theme_fg_color, 0.72);
+}
+.fg-alert-banner {
+    background-color: rgba(218, 54, 51, 0.16);
+    border: 1px solid rgba(218, 54, 51, 0.45);
+    border-radius: 6px;
+    color: #b62324;
+    padding: 8px 10px;
+    font-weight: bold;
+}
+"""
+
+
+def _add_style_class(widget, cls_name):
+    """Attach a CSS class to a GTK widget when a style context is available."""
+    ctx_fn = getattr(widget, "get_style_context", None)
+    if ctx_fn is None:
+        return
+    ctx = ctx_fn()
+    if ctx is not None:
+        ctx.add_class(cls_name)
 
 
 def _set_app_metadata():
@@ -52,13 +106,25 @@ def _set_accessible(widget, name=None, description=None):
 
 
 class App:
-    def __init__(self, task_keywords, interval, sound=False, notify_enabled=True):
+    """Main GTK3 application window for Focus Guard."""
+
+    def __init__(
+        self,
+        task_keywords,
+        interval,
+        sound=False,
+        notify_enabled=True,
+        grace_sec=30.0,
+        rules_path=None,
+    ):
         self.task_keywords = task_keywords
         self.task = Task(task_keywords)
         if not self.task.tokens:
             raise ValueError("task_keywords must contain at least one keyword")
-        self.aff = Affinity(self.task)
-        self.detector = Detector()
+        self.grace_sec = max(0.0, float(grace_sec))
+        self.rules = RuleStore(path=rules_path)
+        self.evaluator = Evaluator()
+        self.detector = Detector(grace_sec=self.grace_sec)
         self.prev_alert = False
         self.prev_state = "on_task"
         self.sound = bool(sound)
@@ -70,9 +136,19 @@ class App:
         self._generation = 0
         self._collect_q = queue.Queue(maxsize=1)
         self._alert_q = queue.Queue()
+        self._last_sample = None
         self._last_title = None
+        self._last_hero_state = "ON TASK"
+        self._last_why_text = "Why: Waiting for active window sample"
+        self._last_window_text = "Window: -"
+        self._focused_sec = 0.0
+        self._off_sec = 0.0
+        self._alert_count = 0
+        self._last_eval_ts = None
+        self._last_log_key = None
 
         _set_app_metadata()
+        self._apply_css()
 
         win = Gtk.Window()
         self.win = win
@@ -92,38 +168,121 @@ class App:
         vbox.set_border_width(12)
         win.add(vbox)
 
-        # task row
+        # goal row
         hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        task_lbl = Gtk.Label.new_with_mnemonic("_Task keywords:")
+        task_lbl = Gtk.Label.new_with_mnemonic("_What are you working on?")
         hbox.pack_start(task_lbl, False, False, 0)
         self.task_entry = Gtk.Entry()
         self.task_entry.set_text(self.task_keywords)
-        self.task_entry.set_placeholder_text("Enter space-separated task keywords")
+        self.task_entry.set_placeholder_text(
+            "e.g. antigravity terminal, python coding"
+        )
         self.task_entry.set_tooltip_text(
-            "Space-separated keywords describing your current task. "
+            "Describe your current goal in plain English. "
             "Press Enter to apply, or Escape to revert."
         )
         _set_accessible(
             self.task_entry,
-            name="Task keywords",
-            description="Enter space-separated keywords for your current task",
+            name="Current goal",
+            description="Enter keywords or a plain-English description of your goal",
         )
         task_lbl.set_mnemonic_widget(self.task_entry)
         self.task_entry.connect("activate", self._apply_task)
         self.task_entry.connect("key-press-event", self._on_task_key_press)
         hbox.pack_start(self.task_entry, True, True, 0)
 
-        apply_btn = Gtk.Button.new_with_mnemonic("_Apply task")
+        apply_btn = Gtk.Button.new_with_mnemonic("Set _Goal")
         apply_btn.set_tooltip_text(
-            "Apply the task keywords and reset drift detection"
+            "Apply the goal and reset focus drift detection"
         )
         _set_accessible(
             apply_btn,
-            description="Apply the entered task keywords and reset drift detection",
+            description="Apply the entered goal and reset drift detection",
         )
         apply_btn.connect("clicked", self._apply_task)
         hbox.pack_start(apply_btn, False, False, 0)
         vbox.pack_start(hbox, False, False, 0)
+
+        # hero status card
+        hero_frame = Gtk.Frame()
+        hero_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        _add_style_class(hero_frame, "fg-card")
+        hero_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hero_frame.add(hero_box)
+        self.hero_state = Gtk.Label(label=self._last_hero_state)
+        self.hero_state.set_xalign(0.0)
+        self.hero_state.set_selectable(True)
+        _add_style_class(self.hero_state, "fg-badge")
+        self._set_hero_style("fg-on")
+        _set_accessible(self.hero_state, name="Current focus status")
+        self.status = self.hero_state
+        hero_box.pack_start(self.hero_state, False, False, 0)
+
+        self.grace_bar = Gtk.ProgressBar()
+        self.grace_bar.set_show_text(True)
+        self.grace_bar.set_no_show_all(True)
+        self.grace_bar.hide()
+        _set_accessible(self.grace_bar, name="Grace countdown")
+        hero_box.pack_start(self.grace_bar, False, False, 0)
+
+        self.why_label = Gtk.Label(label=self._last_why_text)
+        self.why_label.set_xalign(0.0)
+        self.why_label.set_line_wrap(True)
+        self.why_label.set_selectable(True)
+        _set_accessible(self.why_label, name="Focus explanation")
+        hero_box.pack_start(self.why_label, False, False, 0)
+
+        self.window_label = Gtk.Label(label=self._last_window_text)
+        self.window_label.set_xalign(0.0)
+        self.window_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.window_label.set_selectable(True)
+        _add_style_class(self.window_label, "fg-muted")
+        _set_accessible(self.window_label, name="Active window")
+        hero_box.pack_start(self.window_label, False, False, 0)
+
+        self.session_label = Gtk.Label(label=self._format_session_text())
+        self.session_label.set_xalign(0.0)
+        _add_style_class(self.session_label, "fg-muted")
+        _set_accessible(self.session_label, name="Session summary")
+        hero_box.pack_start(self.session_label, False, False, 0)
+        vbox.pack_start(hero_frame, False, False, 0)
+
+        # one-click feedback row
+        fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.trust_btn = Gtk.Button.new_with_mnemonic("_Trust this app")
+        self.trust_btn.set_tooltip_text(
+            "Always treat the active application as on-task"
+        )
+        _set_accessible(
+            self.trust_btn,
+            description="Trust the currently active application",
+        )
+        self.trust_btn.connect("clicked", self._on_trust_app)
+        fb_row.pack_start(self.trust_btn, False, False, 0)
+
+        self.flag_btn = Gtk.Button.new_with_mnemonic("_Flag as distraction")
+        self.flag_btn.set_tooltip_text(
+            "Always treat the active application as a distraction"
+        )
+        _set_accessible(
+            self.flag_btn,
+            description="Flag the currently active application as a distraction",
+        )
+        self.flag_btn.connect("clicked", self._on_flag_app)
+        fb_row.pack_start(self.flag_btn, False, False, 0)
+
+        manage_btn = Gtk.Button.new_with_mnemonic("_Manage rules…")
+        manage_btn.set_tooltip_text(
+            "View and remove saved trusted or flagged rules"
+        )
+        _set_accessible(
+            manage_btn,
+            description="Open dialog to manage saved app and keyword rules",
+        )
+        manage_btn.connect("clicked", self._on_manage_rules)
+        fb_row.pack_start(manage_btn, False, False, 0)
+        self._update_app_buttons()
+        vbox.pack_start(fb_row, False, False, 0)
 
         # controls row
         ctrl_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -163,13 +322,33 @@ class App:
         self.sound_chk.connect("toggled", self._on_sound_toggled)
         ctrl_box.pack_start(self.sound_chk, False, False, 0)
 
+        grace_lbl = Gtk.Label.new_with_mnemonic("Alert _delay:")
+        ctrl_box.pack_start(grace_lbl, False, False, 0)
+        self.grace_combo = Gtk.ComboBoxText()
+        for sec in GRACE_CHOICES:
+            self.grace_combo.append_text(f"{sec}s")
+        closest_idx = min(
+            range(len(GRACE_CHOICES)),
+            key=lambda i: abs(GRACE_CHOICES[i] - self.grace_sec),
+        )
+        self.grace_combo.set_active(closest_idx)
+        self.grace_combo.set_tooltip_text("Seconds off-task before alerting")
+        _set_accessible(
+            self.grace_combo,
+            name="Alert delay",
+            description="Select seconds off-task before alerting",
+        )
+        grace_lbl.set_mnemonic_widget(self.grace_combo)
+        self.grace_combo.connect("changed", self._on_grace_changed)
+        ctrl_box.pack_start(self.grace_combo, False, False, 0)
+
         clear_btn = Gtk.Button.new_with_mnemonic("_Clear history")
         clear_btn.set_tooltip_text(
-            "Clear the window sample history without resetting drift detection"
+            "Clear the activity log without resetting drift detection"
         )
         _set_accessible(
             clear_btn,
-            description="Clear the displayed window history without resetting drift state",
+            description="Clear the displayed activity log without resetting drift state",
         )
         clear_btn.connect("clicked", self._clear_history)
         ctrl_box.pack_start(clear_btn, False, False, 0)
@@ -190,14 +369,11 @@ class App:
         self.alert_banner.set_selectable(True)
         self.alert_banner.set_no_show_all(True)
         self.alert_banner.hide()
+        _add_style_class(self.alert_banner, "fg-alert-banner")
         _set_accessible(self.alert_banner, name="Drift alert banner")
         vbox.pack_start(self.alert_banner, False, False, 0)
 
-        # window list (TextView inside a scrolled window)
-        history_lbl = Gtk.Label.new_with_mnemonic("Window _history:")
-        history_lbl.set_xalign(0.0)
-        vbox.pack_start(history_lbl, False, False, 0)
-
+        # collapsible activity log (TextView inside ScrolledWindow inside Expander)
         self.text = Gtk.TextView()
         self.text.set_editable(False)
         self.text.set_accepts_tab(False)
@@ -205,30 +381,25 @@ class App:
         self.text.set_monospace(True)
         _set_accessible(
             self.text,
-            name="Window sample history",
-            description="Scrollable log of sampled windows and drift scores",
+            name="Recent activity log",
+            description="Scrollable log of sampled windows and focus explanations",
         )
-        history_lbl.set_mnemonic_widget(self.text)
         buf = self.text.get_buffer()
         self._end_mark = buf.create_mark("end", buf.get_end_iter(), False)
         self.scw = Gtk.ScrolledWindow()
         self.scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scw.set_shadow_type(Gtk.ShadowType.IN)
         self.scw.add(self.text)
-        vbox.pack_start(self.scw, True, True, 0)
 
-        # status label
-        initial_status = "state: on_task  D: -  E: -  alert: no"
-        self.status = Gtk.Label(label=initial_status)
-        self._last_status_text = initial_status
-        self.status.set_xalign(0.0)
-        self.status.set_ellipsize(Pango.EllipsizeMode.END)
-        self.status.set_selectable(True)
-        self.status.set_tooltip_text(
-            "Current monitoring state, affinity, drift score D, and evidence E"
+        self.expander = Gtk.Expander.new_with_mnemonic("Recent _activity")
+        self.expander.set_expanded(False)
+        _set_accessible(
+            self.expander,
+            name="Recent activity",
+            description="Expand or collapse recent window activity log",
         )
-        _set_accessible(self.status, name="Monitoring status")
-        vbox.pack_start(self.status, False, False, 0)
+        self.expander.add(self.scw)
+        vbox.pack_start(self.expander, True, True, 0)
 
         # background worker threads (single collector owns signals' X11 handle;
         # alert worker keeps notify-send / paplay off the GTK main loop)
@@ -275,10 +446,60 @@ class App:
         Gtk.main_quit()
         return True
 
-    def _set_status(self, text):
-        if text != self._last_status_text:
-            self._last_status_text = text
-            self.status.set_label(text)
+    def _apply_css(self):
+        screen = Gdk.Screen.get_default()
+        if screen is None:
+            return
+        provider = Gtk.CssProvider()
+        provider.load_from_data(_CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+    def _set_hero_style(self, cls_name):
+        ctx_fn = getattr(self.hero_state, "get_style_context", None)
+        if ctx_fn is None:
+            return
+        ctx = ctx_fn()
+        if ctx is None:
+            return
+        for name in _HERO_CLASSES:
+            ctx.remove_class(name)
+        if cls_name:
+            ctx.add_class(cls_name)
+
+    def _format_session_text(self):
+        focused_m = int(self._focused_sec // 60)
+        off_m = int(self._off_sec // 60)
+        alert_word = "alert" if self._alert_count == 1 else "alerts"
+        return (
+            f"Session: {focused_m}m focused · {off_m}m off-task"
+            f" · {self._alert_count} {alert_word}"
+        )
+
+    def _update_session_label(self):
+        self.session_label.set_label(self._format_session_text())
+
+    def _update_app_buttons(self):
+        has_app = bool(self._current_app_name())
+        self.trust_btn.set_sensitive(has_app)
+        self.flag_btn.set_sensitive(has_app)
+
+    def _set_hero_state(self, text):
+        if text != self._last_hero_state:
+            self._last_hero_state = text
+            self.hero_state.set_label(text)
+
+    def _set_why(self, reason):
+        text = reason if reason.startswith("Why: ") else f"Why: {reason}"
+        if text != self._last_why_text:
+            self._last_why_text = text
+            self.why_label.set_label(text)
+
+    def _set_window(self, text):
+        if text != self._last_window_text:
+            self._last_window_text = text
+            self.window_label.set_label(text)
 
     def _set_title_state(self, state_label):
         title = "focus-guard — %s" % state_label
@@ -290,20 +511,35 @@ class App:
         self.alert_banner.set_label("")
         self.alert_banner.hide()
 
+    def _current_app_name(self):
+        if not self._last_sample:
+            return ""
+        proc = (self._last_sample.get("proc") or "").strip()
+        cls = (self._last_sample.get("cls") or "").strip()
+        return proc or cls
+
     # -- UI handlers -------------------------------------------------
     def _on_pause_toggled(self, btn):
         if btn.get_active():
             self._paused = True
+            self._last_eval_ts = None
             btn.set_label("_Resume monitoring")
             self._hide_alert_banner()
+            self.grace_bar.hide()
             self._set_title_state("Paused")
-            self._set_status("Monitoring paused")
+            self._set_hero_state("PAUSED")
+            self._set_hero_style("fg-paused")
+            self._set_why("Monitoring paused by user")
         else:
             self._paused = False
+            self._last_eval_ts = None
             btn.set_label("_Pause monitoring")
             self._generation += 1
+            self.grace_bar.hide()
             self._set_title_state("On task")
-            self._set_status("Monitoring resumed")
+            self._set_hero_state("ON TASK")
+            self._set_hero_style("fg-on")
+            self._set_why("Monitoring resumed")
 
     def _on_notify_toggled(self, btn):
         self.notify_enabled = bool(btn.get_active())
@@ -311,8 +547,18 @@ class App:
     def _on_sound_toggled(self, btn):
         self.sound = bool(btn.get_active())
 
+    def _on_grace_changed(self, combo):
+        idx = combo.get_active()
+        if idx < 0 or idx >= len(GRACE_CHOICES):
+            return
+        sec = float(GRACE_CHOICES[idx])
+        self.grace_sec = sec
+        self.detector.set_grace(sec)
+        self.feedback.set_label(f"Alert delay set to {int(sec)}s")
+
     def _clear_history(self, *_args):
         self.items.clear()
+        self._last_log_key = None
         self._refresh_list()
         self.feedback.set_label("History cleared")
 
@@ -337,15 +583,104 @@ class App:
         self._generation += 1
         self.task_keywords = text
         self.task = new_task
-        self.aff = Affinity(self.task)
-        self.detector = Detector()
+        self.detector = Detector(grace_sec=self.detector.grace_sec)
         self.prev_alert = False
         self.prev_state = "on_task"
         self.items.clear()
+        self._last_log_key = None
+        self._focused_sec = 0.0
+        self._off_sec = 0.0
+        self._alert_count = 0
+        self._last_eval_ts = None
+        self._update_session_label()
         self._refresh_list()
         self._hide_alert_banner()
+        self.grace_bar.hide()
         self._set_title_state("On task")
+        self._set_hero_state("ON TASK")
+        self._set_hero_style("fg-on")
+        self._set_why("Goal updated; waiting for next sample")
+        self._update_app_buttons()
         self.feedback.set_label("Task updated: %s" % text)
+
+    def _on_trust_app(self, *_args):
+        app_name = self._current_app_name()
+        if not app_name:
+            self.feedback.set_label("No active app to trust")
+            return
+        self.rules.remove_rule("flagged_apps", app_name)
+        self.rules.trust_app(app_name)
+        self.feedback.set_label(f"Trusted app '{app_name}'")
+        self._reevaluate_last_sample(reset_to_on_task=True)
+
+    def _on_flag_app(self, *_args):
+        app_name = self._current_app_name()
+        if not app_name:
+            self.feedback.set_label("No active app to flag")
+            return
+        self.rules.remove_rule("trusted_apps", app_name)
+        self.rules.flag_app(app_name)
+        self.feedback.set_label(f"Flagged app '{app_name}' as distraction")
+        self._reevaluate_last_sample(reset_to_on_task=False)
+
+    def _on_manage_rules(self, *_args):
+        dialog = Gtk.Dialog(
+            title="Manage Rules",
+            transient_for=self.win,
+            flags=0,
+        )
+        dialog.set_default_size(420, 320)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_spacing(6)
+        content.set_border_width(10)
+
+        rules_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        content.pack_start(rules_box, True, True, 0)
+
+        kind_labels = (
+            ("trusted_apps", "Trusted app"),
+            ("flagged_apps", "Flagged app"),
+            ("trusted_keywords", "Trusted keyword"),
+            ("flagged_keywords", "Flagged keyword"),
+        )
+
+        def rebuild():
+            for child in list(rules_box.get_children()):
+                rules_box.remove(child)
+            all_rules = self.rules.list_rules()
+            has_any = False
+            for kind, prefix in kind_labels:
+                for val in all_rules.get(kind, ()):
+                    has_any = True
+                    row = Gtk.Box(
+                        orientation=Gtk.Orientation.HORIZONTAL, spacing=8
+                    )
+                    lbl = Gtk.Label(label=f"{prefix}: {val}")
+                    lbl.set_xalign(0.0)
+                    rm_btn = Gtk.Button(label="Remove")
+                    rm_btn.connect(
+                        "clicked",
+                        lambda _b, k=kind, v=val: (
+                            self.rules.remove_rule(k, v),
+                            self.feedback.set_label(f"Removed rule: {v}"),
+                            rebuild(),
+                            self._reevaluate_last_sample(reset_to_on_task=True),
+                        ),
+                    )
+                    row.pack_start(lbl, True, True, 0)
+                    row.pack_start(rm_btn, False, False, 0)
+                    rules_box.pack_start(row, False, False, 0)
+            if not has_any:
+                empty_lbl = Gtk.Label(label="No custom rules saved yet.")
+                empty_lbl.set_xalign(0.0)
+                rules_box.pack_start(empty_lbl, False, False, 0)
+            rules_box.show_all()
+
+        rebuild()
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
 
     # -- background workers -------------------------------------------
     def _collector_loop(self):
@@ -397,18 +732,32 @@ class App:
         im = sample.get("idle_ms")
         return im is not None and im > 30000
 
-    def _on_sample(self, gen, sample):
-        self._collecting = False
-        if self._stopped or self._paused or gen != self._generation:
-            return False
-        if not signals.has_active_window(sample):
-            self._set_status("No active window — waiting")
-            return False
-        if self._idle_active(sample):
-            self._set_status("idle — paused (waiting for input)")
-            self._set_title_state("Idle")
-            return False
-        info = self.detector.update(time.time() * 1000.0, self.aff(sample))
+    def _reevaluate_last_sample(self, reset_to_on_task=False):
+        if not self._last_sample or not signals.has_active_window(self._last_sample):
+            return
+        if reset_to_on_task and self.detector.state == "strayed":
+            self.detector = Detector(grace_sec=self.detector.grace_sec)
+            self.prev_alert = False
+            self.prev_state = "on_task"
+        self._evaluate_and_apply(self._last_sample)
+
+    def _evaluate_and_apply(self, sample):
+        now = time.time()
+        res = self.evaluator.evaluate(self.task, sample, self.rules)
+        info = self.detector.update(
+            now * 1000.0, res["on_task"], reason=res["reason"]
+        )
+        if self._last_eval_ts is not None:
+            dt = min(max(now - self._last_eval_ts, 0.0), 5.0)
+            if info["on_task"]:
+                self._focused_sec += dt
+            else:
+                self._off_sec += dt
+        self._last_eval_ts = now
+        if info["alert"]:
+            self._alert_count += 1
+        self._update_session_label()
+
         if (
             (self.notify_enabled or self.sound)
             and info["alert"]
@@ -427,37 +776,99 @@ class App:
             print("[%s] state: %s" % (time.strftime("%H:%M:%S"), info["state"]))
         self.prev_state = info["state"]
 
-        if info["state"] == "strayed":
+        phase = info.get(
+            "phase", "strayed" if info["state"] == "strayed" else "on_task"
+        )
+        off_sec = info.get("off_task_sec", 0.0)
+        grace_sec = info.get("grace_sec", self.grace_sec)
+
+        if phase == "strayed":
+            state_word = "DISTRACTED"
+            hero_text = "DISTRACTED"
+            title_state = "Distracted"
+            badge_cls = "fg-strayed"
+            self.grace_bar.set_fraction(1.0)
+            self.grace_bar.set_text(
+                f"Off-task {int(off_sec)}s (alert triggered)"
+            )
+            self.grace_bar.show()
             self.alert_banner.set_label(
-                "ALERT: Strayed from task '%s' (D=%.2f, E=%.2f)"
-                % (self.task_keywords, info["D"], info["E"])
+                "ALERT: Strayed from '%s' — %s"
+                % (self.task_keywords, res["reason"])
             )
             self.alert_banner.show()
+        elif phase == "grace":
+            state_word = "OFF TASK"
+            hero_text = f"OFF TASK ({int(off_sec)}s / {int(round(grace_sec))}s)"
+            title_state = f"Off task ({int(off_sec)}s)"
+            badge_cls = "fg-grace"
+            frac = min(1.0, off_sec / grace_sec) if grace_sec > 0 else 1.0
+            self.grace_bar.set_fraction(frac)
+            self.grace_bar.set_text(
+                f"Grace countdown: {int(off_sec)}s / {int(round(grace_sec))}s"
+            )
+            self.grace_bar.show()
+            self._hide_alert_banner()
         else:
+            state_word = "ON TASK"
+            hero_text = "ON TASK"
+            title_state = "On task"
+            badge_cls = "fg-on"
+            self.grace_bar.hide()
             self._hide_alert_banner()
 
-        item = "%s | class=%s | aff=%.3f D=%.3f E=%.3f state=%s" % (
-            sample.get("title") or "(none)",
-            sample.get("cls") or "-",
-            info["affinity"],
-            info["D"],
-            info["E"],
-            info["state"],
+        title = (sample.get("title") or "").strip() or "(none)"
+        proc = (
+            (sample.get("proc") or "").strip()
+            or (sample.get("cls") or "").strip()
+            or "-"
         )
-        self.items.append(item)
-        self._append_item(item)
 
-        self._set_title_state("Strayed" if info["state"] == "strayed" else "On task")
-        self._set_status(
-            "state=%s aff=%.3f D=%.3f E=%.3f alert=%s"
-            % (
-                info["state"],
-                info["affinity"],
-                info["D"],
-                info["E"],
-                "yes" if info["alert"] else "no",
+        self._set_hero_state(hero_text)
+        self._set_hero_style(badge_cls)
+        self._set_why(res["reason"])
+        self._set_window(f"Window: {title} ({proc})")
+        self._set_title_state(title_state)
+        self._update_app_buttons()
+
+        log_key = (state_word, proc, res["reason"])
+        if log_key != self._last_log_key:
+            self._last_log_key = log_key
+            item = "[%s] %s — %s: %s" % (
+                time.strftime("%H:%M:%S"),
+                state_word,
+                proc,
+                res["reason"],
             )
-        )
+            self.items.append(item)
+            self._append_item(item)
+
+    def _on_sample(self, gen, sample):
+        self._collecting = False
+        if self._stopped or self._paused or gen != self._generation:
+            return False
+        if sample and sample.get("pid") == os.getpid():
+            return False
+        if not signals.has_active_window(sample):
+            self._last_sample = None
+            self._last_eval_ts = None
+            self.grace_bar.hide()
+            self._set_hero_state("NO ACTIVE WINDOW")
+            self._set_hero_style("fg-paused")
+            self._set_why("No active window detected")
+            self._set_window("Window: (none)")
+            self._update_app_buttons()
+            return False
+        if self._idle_active(sample):
+            self._last_eval_ts = None
+            self.grace_bar.hide()
+            self._set_hero_state("IDLE — PAUSED")
+            self._set_hero_style("fg-paused")
+            self._set_why("No user input for over 30s")
+            self._set_title_state("Idle")
+            return False
+        self._last_sample = sample
+        self._evaluate_and_apply(sample)
         return False
 
     def _append_item(self, item):
@@ -498,6 +909,12 @@ def main(argv=None):
         help="Sampling interval in seconds (> 0, default: 1.0)",
     )
     p.add_argument(
+        "--grace",
+        type=float,
+        default=30.0,
+        help="Seconds off-task before alerting (default: 30.0)",
+    )
+    p.add_argument(
         "--sound",
         action="store_true",
         help="Play the system bell via paplay when an alert fires",
@@ -515,11 +932,12 @@ def main(argv=None):
         )
         return 1
     _set_app_metadata()
-    app = App(
+    App(
         args.task,
         args.interval,
         sound=args.sound,
         notify_enabled=not args.no_notify,
+        grace_sec=args.grace,
     )
     Gtk.main()
     return 0
