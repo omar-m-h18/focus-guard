@@ -7,6 +7,7 @@ and Gtk.Adjustment instances so everything runs cleanly with DISPLAY="".
 
 import contextlib
 import io
+import json
 import os
 import queue
 import tempfile
@@ -132,6 +133,9 @@ class _FakeBox(_FakeWidget):
         self.spacing = spacing
 
     def pack_start(self, child, expand=True, fill=True, padding=0):
+        self.children.append(child)
+
+    def pack_end(self, child, expand=True, fill=True, padding=0):
         self.children.append(child)
 
     def get_children(self):
@@ -760,9 +764,9 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
             mnemonic_labels["_What are you working on?"].mnemonic_widget,
             self.app.task_entry,
         )
-        self.assertIn("Alert _delay:", mnemonic_labels)
+        self.assertIn("Nudge _delay:", mnemonic_labels)
         self.assertIs(
-            mnemonic_labels["Alert _delay:"].mnemonic_widget,
+            mnemonic_labels["Nudge _delay:"].mnemonic_widget,
             self.app.grace_combo,
         )
         self.assertEqual(
@@ -812,7 +816,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(exp.label, "Recent _activity")
         self.assertTrue(exp.mnemonic)
         self.assertFalse(exp.get_expanded())
-        self.assertIs(exp.child, self.app.scw)
+        self.assertIn(self.app.scw, exp.child.children)
         self.assertEqual(exp.get_accessible().name, "Recent activity")
 
         self.assertFalse(self.app.text.editable)
@@ -934,7 +938,10 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
                 self.assertIs(self.app.task, orig_task)
                 self.assertEqual(self.app.task_keywords, orig_keywords)
                 self.assertEqual(list(self.app.items), ["existing sample"])
-                self.assertIn("at least one keyword", self.app.feedback.label)
+                self.assertIn(
+                    "Please enter what you're working on",
+                    self.app.feedback.label,
+                )
 
     def test_apply_task_unchanged_reports_to_feedback_without_resetting(self):
         orig_gen = self.app._generation
@@ -946,7 +953,7 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(list(self.app.items), ["keep me"])
         self.assertEqual(
             self.app.feedback.label,
-            "Task keywords unchanged: python terminal",
+            "Goal unchanged: python terminal",
         )
 
     def test_apply_task_accepts_valid_task_and_increments_generation(self):
@@ -962,13 +969,13 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.task.tokens, ["python3"])
         self.assertEqual(len(self.app.items), 0)
         self.assertEqual(_buf_text(self.app.text.get_buffer()), "")
-        self.assertEqual(self.app.feedback.label, "Task updated: python3")
+        self.assertEqual(self.app.feedback.label, "Goal set: python3")
         self.assertEqual(self.app.hero_state.label, "ON TASK")
 
     def test_feedback_preserved_across_on_sample_ticks(self):
         self.app.task_entry.set_text("---")
         self.app._apply_task(None)
-        self.assertIn("at least one keyword", self.app.feedback.label)
+        self.assertIn("Please enter what you're working on", self.app.feedback.label)
 
         sample = {
             "win_id": "0x1",
@@ -980,12 +987,52 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
             "idle_ms": 100,
         }
         self.app._on_sample(self.app._generation, sample)
-        self.assertIn("at least one keyword", self.app.feedback.label)
+        self.assertIn("Please enter what you're working on", self.app.feedback.label)
         self.assertEqual(self.app.hero_state.label, "ON TASK")
         self.assertTrue(self.app.why_label.label.startswith("Why: "))
         self.assertEqual(
             self.app.window_label.label, "Window: python terminal (bash)"
         )
+
+    def test_starter_preset_buttons_apply_goal_and_reset_detector(self):
+        coding_btn = next(
+            b for b in self.mocks["buttons"] if b.label == "Coding"
+        )
+        orig_gen = self.app._generation
+        orig_detector = self.app.detector
+        clicked_cbs = [cb for sig, cb in coding_btn.connected if sig == "clicked"]
+        clicked_cbs[0](coding_btn)
+
+        self.assertEqual(self.app.task_entry.get_text(), "python code terminal")
+        self.assertEqual(self.app.task_keywords, "python code terminal")
+        self.assertEqual(self.app._generation, orig_gen + 1)
+        self.assertIsNot(self.app.detector, orig_detector)
+        self.assertEqual(
+            self.app.feedback.label, "Goal set: python code terminal"
+        )
+
+    def test_update_app_buttons_contextual_labels(self):
+        self.app._last_sample = {
+            "win_id": "0x2",
+            "title": "Mozilla Firefox",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 0,
+        }
+        self.app._update_app_buttons()
+        self.assertEqual(self.app.trust_btn.label, '_Trust "firefox"')
+        self.assertEqual(self.app.flag_btn.label, '_Flag "firefox"')
+        self.assertTrue(self.app.trust_btn.sensitive)
+        self.assertTrue(self.app.flag_btn.sensitive)
+
+        self.app._last_sample = None
+        self.app._update_app_buttons()
+        self.assertEqual(self.app.trust_btn.label, "_Trust this app")
+        self.assertEqual(self.app.flag_btn.label, "_Flag as distraction")
+        self.assertFalse(self.app.trust_btn.sensitive)
+        self.assertFalse(self.app.flag_btn.sensitive)
 
     def test_natural_language_goal_antigravity_terminal_stays_on_task_in_xfce4_terminal(self):
         app = gui.App(
@@ -1871,6 +1918,57 @@ class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
             for t in threads:
                 t.join(timeout=2.0)
                 self.assertFalse(t.is_alive(), f"Thread {t.name} did not stop")
+
+
+class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
+    def test_evaluate_and_apply_writes_state_and_log_and_on_destroy_marks_stopped(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        rules_path = self._make_rules_path()
+        state_dir = os.path.dirname(rules_path)
+        state_file = os.path.join(state_dir, "state.json")
+        log_file = os.path.join(state_dir, "log.jsonl")
+
+        app = gui.App("python terminal", 1.0, rules_path=rules_path)
+        sample = {
+            "win_id": 123,
+            "pid": 999999,
+            "title": "python3 - terminal",
+            "cls": "xfce4-terminal",
+            "proc": "python3",
+            "cwd": "/tmp",
+            "idle_ms": 0,
+        }
+        app._evaluate_and_apply(sample)
+
+        self.assertTrue(os.path.exists(state_file))
+        with open(state_file, "r") as f:
+            st = json.load(f)
+        self.assertEqual(st["status"], "running")
+        self.assertEqual(st["title"], "python3 - terminal")
+        self.assertTrue(st["on_task"])
+
+        self.assertTrue(os.path.exists(log_file))
+        with open(log_file, "r") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["title"], "python3 - terminal")
+
+        app._on_destroy()
+        with open(state_file, "r") as f:
+            st_after = json.load(f)
+        self.assertEqual(st_after["status"], "stopped")
+
+    def test_main_returns_1_when_lock_already_held(self):
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui, "App") as app_cls,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = gui.main(["--task", "python coding"])
+        self.assertEqual(rc, 1)
+        app_cls.assert_not_called()
+        self.assertIn("another instance is already running", stderr.getvalue())
 
 
 if __name__ == "__main__":

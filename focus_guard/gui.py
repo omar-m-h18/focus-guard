@@ -25,13 +25,19 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import signals  # noqa: E402
+from . import signals, state  # noqa: E402
 from .detector import Detector  # noqa: E402
 from .matcher import Evaluator, RuleStore, Task  # noqa: E402
 from .notifier import bell, notify  # noqa: E402
 
 MAX_ITEMS = 50
 GRACE_CHOICES = (15, 30, 45, 60)
+GOAL_PRESETS = (
+    ("Coding", "python code terminal"),
+    ("Writing", "writing docs notes"),
+    ("Studying", "studying reading research"),
+    ("Terminal", "terminal shell cli"),
+)
 _HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused")
 _CSS = b"""
 .fg-card {
@@ -116,6 +122,8 @@ class App:
         notify_enabled=True,
         grace_sec=30.0,
         rules_path=None,
+        state_file=None,
+        log_file=None,
     ):
         self.task_keywords = task_keywords
         self.task = Task(task_keywords)
@@ -123,6 +131,25 @@ class App:
             raise ValueError("task_keywords must contain at least one keyword")
         self.grace_sec = max(0.0, float(grace_sec))
         self.rules = RuleStore(path=rules_path)
+        if rules_path is not None:
+            rules_dir = os.path.dirname(rules_path)
+            self._state_file = (
+                state_file
+                if state_file is not None
+                else os.path.join(rules_dir, "state.json")
+            )
+            self._log_file = (
+                log_file
+                if log_file is not None
+                else os.path.join(rules_dir, "log.jsonl")
+            )
+        else:
+            self._state_file = (
+                state_file if state_file is not None else state.DEFAULT_STATE_FILE
+            )
+            self._log_file = (
+                log_file if log_file is not None else state.DEFAULT_LOG_FILE
+            )
         self.evaluator = Evaluator()
         self.detector = Detector(grace_sec=self.grace_sec)
         self.prev_alert = False
@@ -139,7 +166,7 @@ class App:
         self._last_sample = None
         self._last_title = None
         self._last_hero_state = "ON TASK"
-        self._last_why_text = "Why: Waiting for active window sample"
+        self._last_why_text = "Why: Checking your active window…"
         self._last_window_text = "Window: -"
         self._focused_sec = 0.0
         self._off_sec = 0.0
@@ -202,6 +229,18 @@ class App:
         apply_btn.connect("clicked", self._apply_task)
         hbox.pack_start(apply_btn, False, False, 0)
         vbox.pack_start(hbox, False, False, 0)
+
+        # starter goal presets for first-time users
+        preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        preset_lbl = Gtk.Label(label="Quick start:")
+        _add_style_class(preset_lbl, "fg-muted")
+        preset_row.pack_start(preset_lbl, False, False, 0)
+        for label, goal in GOAL_PRESETS:
+            btn = Gtk.Button(label=label)
+            btn.set_tooltip_text(f"Set goal to: {goal}")
+            btn.connect("clicked", lambda _w, g=goal: self._apply_preset(g))
+            preset_row.pack_start(btn, False, False, 0)
+        vbox.pack_start(preset_row, False, False, 0)
 
         # hero status card
         hero_frame = Gtk.Frame()
@@ -322,7 +361,7 @@ class App:
         self.sound_chk.connect("toggled", self._on_sound_toggled)
         ctrl_box.pack_start(self.sound_chk, False, False, 0)
 
-        grace_lbl = Gtk.Label.new_with_mnemonic("Alert _delay:")
+        grace_lbl = Gtk.Label.new_with_mnemonic("Nudge _delay:")
         ctrl_box.pack_start(grace_lbl, False, False, 0)
         self.grace_combo = Gtk.ComboBoxText()
         for sec in GRACE_CHOICES:
@@ -341,17 +380,6 @@ class App:
         grace_lbl.set_mnemonic_widget(self.grace_combo)
         self.grace_combo.connect("changed", self._on_grace_changed)
         ctrl_box.pack_start(self.grace_combo, False, False, 0)
-
-        clear_btn = Gtk.Button.new_with_mnemonic("_Clear history")
-        clear_btn.set_tooltip_text(
-            "Clear the activity log without resetting drift detection"
-        )
-        _set_accessible(
-            clear_btn,
-            description="Clear the displayed activity log without resetting drift state",
-        )
-        clear_btn.connect("clicked", self._clear_history)
-        ctrl_box.pack_start(clear_btn, False, False, 0)
         vbox.pack_start(ctrl_box, False, False, 0)
 
         # task feedback label (separated from 1 Hz monitoring status)
@@ -398,7 +426,21 @@ class App:
             name="Recent activity",
             description="Expand or collapse recent window activity log",
         )
-        self.expander.add(self.scw)
+        exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        exp_box.pack_start(self.scw, True, True, 0)
+        clear_btn = Gtk.Button.new_with_mnemonic("_Clear history")
+        clear_btn.set_tooltip_text(
+            "Clear the activity log without resetting drift detection"
+        )
+        _set_accessible(
+            clear_btn,
+            description="Clear the displayed activity log without resetting drift state",
+        )
+        clear_btn.connect("clicked", self._clear_history)
+        clear_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        clear_row.pack_end(clear_btn, False, False, 0)
+        exp_box.pack_start(clear_row, False, False, 0)
+        self.expander.add(exp_box)
         vbox.pack_start(self.expander, True, True, 0)
 
         # background worker threads (single collector owns signals' X11 handle;
@@ -443,6 +485,7 @@ class App:
                 q.put_nowait(None)
             except queue.Full:
                 pass
+        state.mark_stopped(state_file=self._state_file)
         Gtk.main_quit()
         return True
 
@@ -481,7 +524,14 @@ class App:
         self.session_label.set_label(self._format_session_text())
 
     def _update_app_buttons(self):
-        has_app = bool(self._current_app_name())
+        app_name = self._current_app_name()
+        has_app = bool(app_name)
+        if has_app:
+            self.trust_btn.set_label(f'_Trust "{app_name}"')
+            self.flag_btn.set_label(f'_Flag "{app_name}"')
+        else:
+            self.trust_btn.set_label("_Trust this app")
+            self.flag_btn.set_label("_Flag as distraction")
         self.trust_btn.set_sensitive(has_app)
         self.flag_btn.set_sensitive(has_app)
 
@@ -569,16 +619,18 @@ class App:
             return True
         return False
 
+    def _apply_preset(self, goal):
+        self.task_entry.set_text(goal)
+        self._apply_task(None)
+
     def _apply_task(self, _):
         text = self.task_entry.get_text().strip()
         new_task = Task(text)
         if not text or not new_task.tokens:
-            self.feedback.set_label(
-                "Task keywords must contain at least one keyword"
-            )
+            self.feedback.set_label("Please enter what you're working on")
             return
         if text == self.task_keywords:
-            self.feedback.set_label("Task keywords unchanged: %s" % text)
+            self.feedback.set_label("Goal unchanged: %s" % text)
             return
         self._generation += 1
         self.task_keywords = text
@@ -601,7 +653,7 @@ class App:
         self._set_hero_style("fg-on")
         self._set_why("Goal updated; waiting for next sample")
         self._update_app_buttons()
-        self.feedback.set_label("Task updated: %s" % text)
+        self.feedback.set_label("Goal set: %s" % text)
 
     def _on_trust_app(self, *_args):
         app_name = self._current_app_name()
@@ -775,6 +827,8 @@ class App:
         if info["state"] != self.prev_state:
             print("[%s] state: %s" % (time.strftime("%H:%M:%S"), info["state"]))
         self.prev_state = info["state"]
+        state.write_state(sample, info, status="running", state_file=self._state_file)
+        state.append_log(sample, info, log_file=self._log_file)
 
         phase = info.get(
             "phase", "strayed" if info["state"] == "strayed" else "on_task"
@@ -931,16 +985,26 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
-    _set_app_metadata()
-    App(
-        args.task,
-        args.interval,
-        sound=args.sound,
-        notify_enabled=not args.no_notify,
-        grace_sec=args.grace,
-    )
-    Gtk.main()
-    return 0
+    lock_fd = state.acquire_lock()
+    if lock_fd is None:
+        print(
+            "focus-guard-gui: another instance is already running",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        _set_app_metadata()
+        App(
+            args.task,
+            args.interval,
+            sound=args.sound,
+            notify_enabled=not args.no_notify,
+            grace_sec=args.grace,
+        )
+        Gtk.main()
+        return 0
+    finally:
+        state.release_lock(lock_fd)
 
 
 if __name__ == "__main__":

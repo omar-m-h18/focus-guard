@@ -9,58 +9,26 @@ import sys
 import tempfile
 import time
 
-from . import signals
+from . import signals, state
 from .detector import Detector
 from .matcher import Evaluator, RuleStore, Task
 from .notifier import bell, notify
 
-_STATE_DIR = os.path.expanduser("~/.local/state/focus-guard")
-_STATE_FILE = os.path.join(_STATE_DIR, "state.json")
-_LOG_FILE = os.path.join(_STATE_DIR, "log.jsonl")
+_STATE_DIR = state.DEFAULT_STATE_DIR
+_STATE_FILE = state.DEFAULT_STATE_FILE
+_LOG_FILE = state.DEFAULT_LOG_FILE
 
 
 def _ensure_dirs():
-    os.makedirs(_STATE_DIR, exist_ok=True)
-
-
-def _build_record(sample, info):
-    return {
-        "ts": time.time(),
-        "title": sample.get("title"),
-        "class": sample.get("cls"),
-        "proc": sample.get("proc"),
-        "cwd": sample.get("cwd"),
-        "win_id": sample.get("win_id"),
-        "idle_ms": sample.get("idle_ms"),
-        "state": info["state"],
-        "on_task": bool(info["on_task"]),
-        "off_task_sec": round(info["off_task_sec"], 2),
-        "reason": info.get("reason") or "",
-        "alert": bool(info["alert"]),
-    }
+    state.ensure_dirs(_STATE_DIR)
 
 
 def _write_state(sample, info):
-    data = _build_record(sample, info)
-    fd, tmp = tempfile.mkstemp(dir=_STATE_DIR, prefix=".state.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, _STATE_FILE)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    state.write_state(sample, info, state_file=_STATE_FILE)
 
 
 def _log(sample, info):
-    rec = _build_record(sample, info)
-    with open(_LOG_FILE, "a") as f:
-        f.write(json.dumps(rec) + "\n")
+    state.append_log(sample, info, log_file=_LOG_FILE)
 
 
 def _idle_active(sample):
@@ -82,6 +50,10 @@ def cmd_start(args):
     task = Task(args.task)
     if not task.tokens:
         print("focus-guard: --task must contain at least one keyword", file=sys.stderr)
+        return 1
+    lock_fd = state.acquire_lock(os.path.join(_STATE_DIR, "focus-guard.lock"))
+    if lock_fd is None:
+        print("focus-guard: another instance is already running", file=sys.stderr)
         return 1
     ev = Evaluator()
     rule_store = RuleStore()
@@ -109,74 +81,73 @@ def cmd_start(args):
         f"notify={'on' if notify_on else 'off'}; "
         f"sound={'on' if sound_on else 'off'})"
     )
-    while not stopped["flag"]:
-        sample = signals.collect()
-        has_win = signals.has_active_window(sample)
-        is_idle = _idle_active(sample)
-        if has_win and not is_idle:
-            if was_idle or no_win:
-                print(f"[{time.strftime('%H:%M:%S')}] active: monitoring resumed")
-                was_idle = False
-                no_win = False
-            verdict = ev.evaluate(task, sample, rules=rule_store)
-            info = detector.update(
-                time.time() * 1000.0, verdict["on_task"], reason=verdict["reason"]
-            )
-            _write_state(sample, info)
-            _log(sample, info)
-            reason = info.get("reason") or ""
-            suffix = f" — {reason}" if reason else ""
-            if info["state"] != last_state:
-                print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']}{suffix}")
-            if info["alert"] and not last_alert:
-                print(
-                    f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
-                )
-                msg = f"Strayed from task '{args.task}': {reason or sample.get('title') or '(none)'}"
-                if notify_on and not notify("focus-guard", msg):
-                    print(
-                        "focus-guard: warning: desktop notification failed (notify-send unavailable or errored)",
-                        file=sys.stderr,
-                    )
-                if sound_on and not bell():
-                    print(
-                        "focus-guard: warning: alert sound failed (paplay or bell sound unavailable)",
-                        file=sys.stderr,
-                    )
-            last_alert = info["alert"]
-            last_state = info["state"]
-            _nap(stopped, interval)
-        else:
-            if is_idle:
-                if not was_idle:
-                    print(f"[{time.strftime('%H:%M:%S')}] idle: monitoring paused (waiting for input)")
-                    was_idle = True
-                if has_win:
+    try:
+        while not stopped["flag"]:
+            sample = signals.collect()
+            has_win = signals.has_active_window(sample)
+            is_idle = _idle_active(sample)
+            if has_win and not is_idle:
+                if was_idle or no_win:
+                    print(f"[{time.strftime('%H:%M:%S')}] active: monitoring resumed")
+                    was_idle = False
                     no_win = False
+                verdict = ev.evaluate(task, sample, rules=rule_store)
+                info = detector.update(
+                    time.time() * 1000.0, verdict["on_task"], reason=verdict["reason"]
+                )
+                _write_state(sample, info)
+                _log(sample, info)
+                reason = info.get("reason") or ""
+                suffix = f" — {reason}" if reason else ""
+                if info["state"] != last_state:
+                    print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']}{suffix}")
+                if info["alert"] and not last_alert:
+                    print(
+                        f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
+                    )
+                    msg = f"Strayed from task '{args.task}': {reason or sample.get('title') or '(none)'}"
+                    if notify_on and not notify("focus-guard", msg):
+                        print(
+                            "focus-guard: warning: desktop notification failed (notify-send unavailable or errored)",
+                            file=sys.stderr,
+                        )
+                    if sound_on and not bell():
+                        print(
+                            "focus-guard: warning: alert sound failed (paplay or bell sound unavailable)",
+                            file=sys.stderr,
+                        )
+                last_alert = info["alert"]
+                last_state = info["state"]
+                _nap(stopped, interval)
             else:
-                was_idle = False
-                if not no_win:
-                    print(f"[{time.strftime('%H:%M:%S')}] window: no active window (monitoring paused)")
-                    no_win = True
-            _nap(stopped, interval)
-            continue
+                if is_idle:
+                    if not was_idle:
+                        print(f"[{time.strftime('%H:%M:%S')}] idle: monitoring paused (waiting for input)")
+                        was_idle = True
+                    if has_win:
+                        no_win = False
+                else:
+                    was_idle = False
+                    if not no_win:
+                        print(f"[{time.strftime('%H:%M:%S')}] window: no active window (monitoring paused)")
+                        no_win = True
+                _nap(stopped, interval)
+                continue
+    finally:
+        state.mark_stopped(state_file=_STATE_FILE)
+        state.release_lock(lock_fd)
     print("focus-guard: stopped")
 
 
 def cmd_status(args):
-    if not os.path.exists(_STATE_FILE):
+    data, err = state.read_state(state_file=_STATE_FILE)
+    if err == "not_found":
         print(
             f"focus-guard: no state file found at {_STATE_FILE} (not started or state lost)",
             file=sys.stderr,
         )
         return 1
-    try:
-        with open(_STATE_FILE) as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        print(f"focus-guard: state file unreadable or invalid: {_STATE_FILE}", file=sys.stderr)
-        return 1
-    if not isinstance(data, dict):
+    if err is not None or data is None:
         print(f"focus-guard: state file unreadable or invalid: {_STATE_FILE}", file=sys.stderr)
         return 1
     if args.json:
@@ -212,6 +183,12 @@ def cmd_status(args):
     else:
         updated_str = "unknown"
 
+    run_status = data.get("status")
+    pid = data.get("pid")
+    if run_status is not None or pid is not None:
+        status_label = run_status if run_status is not None else "unknown"
+        pid_suffix = f" (pid {pid})" if pid is not None else ""
+        print(f"Status: {status_label}{pid_suffix}")
     print(f"State:        {state_str}")
     print(f"Window:       {title}")
     print(f"Process:      {proc} (class: {cls})")

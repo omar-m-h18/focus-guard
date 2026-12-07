@@ -118,6 +118,7 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["status"])
         self.assertEqual(rc, 0)
         out = buf.getvalue()
+        self.assertIn("Status: running (pid", out)
         self.assertIn("State:", out)
         self.assertIn("On task", out)
         self.assertIn("editor.py", out)
@@ -413,6 +414,45 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("at least one keyword", err.getvalue())
 
+    def test_start_acquires_and_releases_lock_and_marks_stopped(self):
+        on_task = {
+            "win_id": "0x200",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "cwd": "/home/user/coding",
+            "url": None,
+            "idle_ms": 50,
+        }
+        with (
+            mock.patch.object(cli.state, "acquire_lock", wraps=cli.state.acquire_lock) as acq_mock,
+            mock.patch.object(cli.state, "release_lock", wraps=cli.state.release_lock) as rel_mock,
+            mock.patch.object(cli.state, "mark_stopped", wraps=cli.state.mark_stopped) as stop_mock,
+        ):
+            rc, _out, _err, _n, _b = self._run_start(
+                ["start", "--task", "python coding"],
+                [on_task],
+                [1000.0],
+            )
+        self.assertEqual(rc, 0)
+        acq_mock.assert_called_once_with(os.path.join(self.state_dir, "focus-guard.lock"))
+        rel_mock.assert_called_once()
+        stop_mock.assert_called_once_with(state_file=self.state_file)
+        with open(self.state_file) as f:
+            self.assertEqual(json.load(f)["status"], "stopped")
+
+    def test_start_returns_1_when_lock_is_held(self):
+        lock_path = os.path.join(self.state_dir, "focus-guard.lock")
+        held = cli.state.acquire_lock(lock_path)
+        self.assertIsNotNone(held)
+        self.addCleanup(cli.state.release_lock, held)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = cli.main(["start", "--task", "python coding"])
+        self.assertEqual(rc, 1)
+        self.assertIn("another instance is already running", err.getvalue())
+
     def test_start_off_task_drift_strays_and_alerts_once(self):
         off_task = {
             "win_id": "0x100",
@@ -449,7 +489,7 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(len(records), 5)
         self.assertEqual(sum(1 for r in records if r["alert"]), 1)
         self.assertTrue(any(r["state"] == "strayed" and r["alert"] for r in records))
-        self.assertTrue(all("reason" in r and "on_task" in r and "off_task_sec" in r for r in records))
+        self.assertTrue(all("reason" in r and "on_task" in r and "alert" in r for r in records))
 
     def test_start_on_task_stays_on_task_without_alerts(self):
         on_task = {
@@ -505,7 +545,10 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         )
 
         self.assertEqual(rc, 0)
-        self.assertFalse(os.path.exists(self.state_file))
+        with open(self.state_file) as f:
+            state_data = json.load(f)
+        self.assertEqual(state_data["status"], "stopped")
+        self.assertNotIn("state", state_data)
         self.assertFalse(os.path.exists(self.log_file))
         notify_mock.assert_not_called()
         bell_mock.assert_not_called()
@@ -522,7 +565,10 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         )
 
         self.assertEqual(rc, 0)
-        self.assertFalse(os.path.exists(self.state_file))
+        with open(self.state_file) as f:
+            state_data = json.load(f)
+        self.assertEqual(state_data["status"], "stopped")
+        self.assertNotIn("state", state_data)
         self.assertFalse(os.path.exists(self.log_file))
         self.assertEqual(out.count("no active window"), 1)
         notify_mock.assert_not_called()
