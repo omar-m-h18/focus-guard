@@ -18,6 +18,7 @@ import ctypes.util
 import os
 import re
 import subprocess
+import sys
 
 _WIN_ID_RE = re.compile(r"0x[0-9a-fA-F]+")
 _URL_RE = re.compile(r"https?://\S+")
@@ -88,6 +89,10 @@ def _run(cmd):
         ).stdout
         return out.strip()
     except Exception:
+        sys.stderr.write(
+            "focus-guard: signals._run failed for %s; returning empty signal\n"
+            % (cmd,)
+        )
         return ""
 
 
