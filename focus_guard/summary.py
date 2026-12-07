@@ -1,0 +1,176 @@
+"""Log reading and focus summary analytics for focus-guard."""
+
+import collections
+import json
+import os
+import time
+
+from . import state
+
+
+def read_log_records(log_file=None, include_rotated=True) -> list[dict]:
+    """Read JSONL records from *log_file* (and ``<log_file>.1`` if present).
+
+    Blank lines, unreadable files, invalid JSON, and non-dict JSON entries are
+    skipped without raising.
+    """
+    path = log_file or state.DEFAULT_LOG_FILE
+    paths = [f"{path}.1", path] if include_rotated else [path]
+    records: list[dict] = []
+    for p in paths:
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                for raw_line in f:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                    if isinstance(rec, dict):
+                        records.append(rec)
+        except OSError:
+            continue
+    return records
+
+
+def _is_numeric(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _record_label(rec: dict) -> str:
+    for key in ("proc", "title"):
+        val = rec.get(key)
+        if val is not None:
+            text = str(val).strip()
+            if text:
+                return text
+    return "unknown"
+
+
+def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
+    """Compute focus metrics over *records* within the trailing *days* window."""
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoff = now - days * 86400.0 if (days and days > 0) else None
+    max_gap = max(float(max_gap_sec), 0.0)
+
+    filtered: list[tuple[float, dict]] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        ts = rec.get("ts")
+        if not _is_numeric(ts):
+            continue
+        ts_f = float(ts)
+        if cutoff is not None and ts_f < cutoff:
+            continue
+        filtered.append((ts_f, rec))
+
+    filtered.sort(key=lambda item: item[0])
+
+    samples = len(filtered)
+    on_task_samples = 0
+    focused_sec = 0.0
+    off_task_sec = 0.0
+    current_streak = 0.0
+    longest_streak_sec = 0.0
+    alerts = 0
+    app_counts: collections.Counter[str] = collections.Counter()
+    distraction_counts: collections.Counter[str] = collections.Counter()
+
+    prev_ts = 0.0
+    for i, (ts, rec) in enumerate(filtered):
+        on_task = bool(rec.get("on_task", rec.get("state") == "on_task"))
+        if i == 0:
+            dt = 1.0
+        else:
+            dt = min(max(ts - prev_ts, 0.0), max_gap)
+            if dt == 0:
+                dt = 0.0
+        prev_ts = ts
+
+        label = _record_label(rec)
+        app_counts[label] += 1
+
+        if on_task:
+            on_task_samples += 1
+            focused_sec += dt
+            current_streak += dt
+            if current_streak > longest_streak_sec:
+                longest_streak_sec = current_streak
+        else:
+            off_task_sec += dt
+            current_streak = 0.0
+            distraction_counts[label] += 1
+
+        if bool(rec.get("alert")):
+            alerts += 1
+
+    off_task_samples = samples - on_task_samples
+    focus_pct = round(100.0 * on_task_samples / samples, 1) if samples else 0.0
+
+    return {
+        "days": days,
+        "samples": samples,
+        "on_task_samples": on_task_samples,
+        "off_task_samples": off_task_samples,
+        "focus_pct": focus_pct,
+        "focused_sec": focused_sec,
+        "off_task_sec": off_task_sec,
+        "longest_streak_sec": longest_streak_sec,
+        "alerts": alerts,
+        "top_distractions": [
+            [label, count] for label, count in distraction_counts.most_common(3)
+        ],
+        "top_apps": [[label, count] for label, count in app_counts.most_common(3)],
+    }
+
+
+def _format_duration(seconds: float) -> str:
+    total = max(int(round(seconds)), 0)
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        if secs:
+            return f"{hours}h {minutes}m {secs}s"
+        if minutes:
+            return f"{hours}h {minutes}m"
+        return f"{hours}h"
+    if minutes:
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    return f"{secs}s"
+
+
+def format_summary(report: dict, days=None) -> str:
+    """Format a summary *report* dict into a plain-English multi-line string."""
+    samples = report.get("samples", 0)
+    if not samples:
+        return "No activity recorded in this period."
+
+    eff_days = report.get("days") if days is None else days
+    if _is_numeric(eff_days) and eff_days > 0:
+        unit = "day" if eff_days == 1 else "days"
+        period = f"last {eff_days:g} {unit}"
+    else:
+        period = "all recorded activity"
+
+    top_distractions = report.get("top_distractions") or []
+    distractions_str = (
+        ", ".join(f"{label} ({count})" for label, count in top_distractions)
+        if top_distractions
+        else "(none)"
+    )
+
+    lines = [
+        f"Focus summary ({period}, {samples} samples):",
+        f"  Focus rate:       {report.get('focus_pct', 0.0):.1f}%",
+        f"  Focused time:     {_format_duration(report.get('focused_sec', 0.0))}",
+        f"  Off-task time:    {_format_duration(report.get('off_task_sec', 0.0))}",
+        f"  Longest streak:   {_format_duration(report.get('longest_streak_sec', 0.0))}",
+        f"  Alerts:           {report.get('alerts', 0)}",
+        f"  Top distractions: {distractions_str}",
+    ]
+    return "\n".join(lines)

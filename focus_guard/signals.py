@@ -20,7 +20,6 @@ import re
 import subprocess
 import sys
 
-_WIN_ID_RE = re.compile(r"0x[0-9a-fA-F]+")
 _URL_RE = re.compile(r"https?://\S+")
 _QUOTED_RE = re.compile(r'"([^"]*)"')
 
@@ -82,6 +81,17 @@ def _init_x():
         return False
 
 
+def _reset_x():
+    """Close the X display (if open) and clear cached X11/Xss state."""
+    global _x11, _xss, _root, _dpy
+    if _dpy and _x11:
+        try:
+            _x11.XCloseDisplay(_dpy)
+        except Exception:
+            pass
+    _x11 = _xss = _root = _dpy = None
+
+
 def _run(cmd):
     try:
         out = subprocess.run(
@@ -103,6 +113,8 @@ def active_window():
     if not m:
         return None, {}
     wid = m.group(1)
+    if int(wid, 16) == 0:
+        return wid, {}
     detail = _run(
         ["xprop", "-id", wid, "WM_CLASS", "WM_NAME", "_NET_WM_PID", "_NET_WM_NAME"]
     )
@@ -148,9 +160,11 @@ def idle_ms():
     try:
         ok = _xss.XScreenSaverQueryInfo(_dpy, _root, ctypes.byref(info))
         if not ok:
+            _reset_x()
             return None
         return int(info.idle)
     except Exception:
+        _reset_x()
         return None
 
 

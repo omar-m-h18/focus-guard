@@ -60,6 +60,15 @@ class TestActiveWindow(unittest.TestCase):
         self.assertEqual(props, {})
         m_run.assert_called_once_with(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
 
+    def test_zero_window_id_short_circuits(self):
+        for zero_wid in ("0x0", "0x00"):
+            root_out = f"_NET_ACTIVE_WINDOW(WINDOW): window id # {zero_wid}"
+            with patch("focus_guard.signals._run", return_value=root_out) as m_run:
+                wid, props = signals.active_window()
+            self.assertEqual(wid, zero_wid)
+            self.assertEqual(props, {})
+            m_run.assert_called_once_with(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
+
     def test_parses_window_id_and_properties(self):
         root_out = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x2a00003"
         detail_out = (
@@ -104,6 +113,60 @@ class TestIdleMs(unittest.TestCase):
 
             mock_xss.XScreenSaverQueryInfo.side_effect = RuntimeError("x11 error")
             self.assertIsNone(signals.idle_ms())
+
+    def test_query_info_zero_resets_x_and_allows_recovery(self):
+        mock_x11 = MagicMock()
+        mock_xss = MagicMock()
+        mock_xss.XScreenSaverQueryInfo.return_value = 0
+        new_xss = MagicMock()
+        new_xss.XScreenSaverQueryInfo.return_value = 1
+
+        def reinit():
+            if signals._x11 is not None:
+                return True
+            signals._x11 = MagicMock()
+            signals._xss = new_xss
+            signals._root = 99
+            signals._dpy = 88
+            return True
+
+        with patch("focus_guard.signals._x11", mock_x11), \
+             patch("focus_guard.signals._xss", mock_xss), \
+             patch("focus_guard.signals._root", 1), \
+             patch("focus_guard.signals._dpy", 2), \
+             patch("focus_guard.signals._init_x", side_effect=reinit) as m_init, \
+             patch("focus_guard.signals._Info", return_value=MagicMock(idle=789)), \
+             patch("focus_guard.signals.ctypes.byref", side_effect=lambda x: x):
+            self.assertIsNone(signals.idle_ms())
+            mock_x11.XCloseDisplay.assert_called_once_with(2)
+            self.assertIsNone(signals._x11)
+            self.assertIsNone(signals._xss)
+            self.assertIsNone(signals._root)
+            self.assertIsNone(signals._dpy)
+
+            self.assertEqual(signals.idle_ms(), 789)
+            self.assertEqual(m_init.call_count, 2)
+            new_xss.XScreenSaverQueryInfo.assert_called_once()
+
+    def test_query_info_exception_resets_x_even_if_close_fails(self):
+        mock_x11 = MagicMock()
+        mock_x11.XCloseDisplay.side_effect = RuntimeError("disconnect")
+        mock_xss = MagicMock()
+        mock_xss.XScreenSaverQueryInfo.side_effect = RuntimeError("x11 error")
+
+        with patch("focus_guard.signals._x11", mock_x11), \
+             patch("focus_guard.signals._xss", mock_xss), \
+             patch("focus_guard.signals._root", 1), \
+             patch("focus_guard.signals._dpy", 2), \
+             patch("focus_guard.signals._init_x", return_value=True), \
+             patch("focus_guard.signals._Info", return_value=MagicMock()), \
+             patch("focus_guard.signals.ctypes.byref", side_effect=lambda x: x):
+            self.assertIsNone(signals.idle_ms())
+            mock_x11.XCloseDisplay.assert_called_once_with(2)
+            self.assertIsNone(signals._x11)
+            self.assertIsNone(signals._xss)
+            self.assertIsNone(signals._root)
+            self.assertIsNone(signals._dpy)
 
 
 class TestCollect(unittest.TestCase):

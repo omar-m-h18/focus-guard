@@ -1,4 +1,4 @@
-"""focus-guard CLI: start / status / log / rules."""
+"""focus-guard CLI: start / status / log / summary / rules."""
 
 import argparse
 import collections
@@ -9,9 +9,9 @@ import sys
 import tempfile
 import time
 
-from . import signals, state
-from .detector import Detector
-from .matcher import Evaluator, RuleStore, Task
+from . import signals, state, summary
+from .matcher import RuleStore, Task
+from .monitor import Monitor
 from .notifier import bell, notify
 
 _STATE_DIR = state.DEFAULT_STATE_DIR
@@ -55,9 +55,12 @@ def cmd_start(args):
     if lock_fd is None:
         print("focus-guard: another instance is already running", file=sys.stderr)
         return 1
-    ev = Evaluator()
-    rule_store = RuleStore()
-    detector = Detector(grace_sec=args.grace)
+    mon = Monitor(
+        args.task,
+        grace_sec=args.grace,
+        state_file=_STATE_FILE,
+        log_file=_LOG_FILE,
+    )
     interval = args.interval if (args.interval is not None and args.interval > 0) else 1.0
     notify_on = args.notify
     sound_on = args.sound
@@ -71,37 +74,38 @@ def cmd_start(args):
     _signal.signal(_signal.SIGINT, _stop)
     _signal.signal(_signal.SIGTERM, _stop)
 
-    last_alert = False
-    last_state = "on_task"
-    was_idle = False
-    no_win = False
+    pause_kind = None
     print(
-        f"focus-guard: started (keywords: {', '.join(task.tokens)}; "
-        f"interval={interval:g}s; grace={detector.grace_sec:g}s; "
+        f"focus-guard: started (keywords: {', '.join(mon.task.tokens)}; "
+        f"interval={interval:g}s; grace={mon.detector.grace_sec:g}s; "
         f"notify={'on' if notify_on else 'off'}; "
         f"sound={'on' if sound_on else 'off'})"
     )
     try:
         while not stopped["flag"]:
             sample = signals.collect()
-            has_win = signals.has_active_window(sample)
-            is_idle = _idle_active(sample)
-            if has_win and not is_idle:
-                if was_idle or no_win:
+            outcome = mon.step(sample, now_mono=time.monotonic())
+            kind = outcome["kind"]
+            if kind == "self_window":
+                pass
+            elif kind == "no_window":
+                if pause_kind != "no_window":
+                    print(f"[{time.strftime('%H:%M:%S')}] waiting: no active window detected")
+                    pause_kind = "no_window"
+            elif kind == "idle":
+                if pause_kind != "idle":
+                    print(f"[{time.strftime('%H:%M:%S')}] idle: monitoring paused (waiting for input)")
+                    pause_kind = "idle"
+            elif kind == "evaluated":
+                if pause_kind is not None:
                     print(f"[{time.strftime('%H:%M:%S')}] active: monitoring resumed")
-                    was_idle = False
-                    no_win = False
-                verdict = ev.evaluate(task, sample, rules=rule_store)
-                info = detector.update(
-                    time.time() * 1000.0, verdict["on_task"], reason=verdict["reason"]
-                )
-                _write_state(sample, info)
-                _log(sample, info)
+                    pause_kind = None
+                info = outcome["info"]
                 reason = info.get("reason") or ""
                 suffix = f" — {reason}" if reason else ""
-                if info["state"] != last_state:
+                if outcome["state_changed"]:
                     print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']}{suffix}")
-                if info["alert"] and not last_alert:
+                if outcome["trigger_alert"]:
                     print(
                         f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
                     )
@@ -116,25 +120,9 @@ def cmd_start(args):
                             "focus-guard: warning: alert sound failed (paplay or bell sound unavailable)",
                             file=sys.stderr,
                         )
-                last_alert = info["alert"]
-                last_state = info["state"]
-                _nap(stopped, interval)
-            else:
-                if is_idle:
-                    if not was_idle:
-                        print(f"[{time.strftime('%H:%M:%S')}] idle: monitoring paused (waiting for input)")
-                        was_idle = True
-                    if has_win:
-                        no_win = False
-                else:
-                    was_idle = False
-                    if not no_win:
-                        print(f"[{time.strftime('%H:%M:%S')}] window: no active window (monitoring paused)")
-                        no_win = True
-                _nap(stopped, interval)
-                continue
+            _nap(stopped, interval)
     finally:
-        state.mark_stopped(state_file=_STATE_FILE)
+        mon.mark_stopped()
         state.release_lock(lock_fd)
     print("focus-guard: stopped")
 
@@ -241,6 +229,21 @@ def cmd_log(args):
     return 0
 
 
+def cmd_summary(args):
+    if not args.week and args.days <= 0:
+        print("focus-guard: --days must be a positive integer", file=sys.stderr)
+        return 1
+    days = 7 if args.week else args.days
+    path = _LOG_FILE if args.file is None else args.file
+    records = summary.read_log_records(log_file=path)
+    report = summary.summarize(records, days=days)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(summary.format_summary(report))
+    return 0
+
+
 def cmd_rules_list(_args):
     rules = RuleStore().list_rules()
     labels = (
@@ -294,6 +297,7 @@ def main(argv=None):
             "  focus-guard status --json\n"
             "  focus-guard log --tail --lines 20\n"
             "  focus-guard log --follow\n"
+            "  focus-guard summary --week\n"
             "  focus-guard rules list"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -395,6 +399,41 @@ def main(argv=None):
         help="Number of trailing lines to show with --tail (default: 10)",
     )
     pl.set_defaults(func=cmd_log)
+
+    psum = sub.add_parser(
+        "summary",
+        help="Summarize recorded focus activity over a trailing window",
+        description="Aggregate Focus Guard JSONL log records and print a focus summary or JSON report.",
+        epilog=(
+            "examples:\n"
+            "  focus-guard summary\n"
+            "  focus-guard summary --week\n"
+            "  focus-guard summary --days 3 --json\n"
+            "  focus-guard summary --file /path/to/log.jsonl"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    psum.add_argument(
+        "--days",
+        type=int,
+        default=1,
+        help="Number of trailing days to summarize (default: 1)",
+    )
+    psum.add_argument(
+        "--week",
+        action="store_true",
+        help="Shortcut for --days 7",
+    )
+    psum.add_argument(
+        "--file",
+        help="Custom JSONL log path (defaults to log.jsonl)",
+    )
+    psum.add_argument(
+        "--json",
+        action="store_true",
+        help="Output raw JSON summary",
+    )
+    psum.set_defaults(func=cmd_summary)
 
     pr = sub.add_parser(
         "rules",

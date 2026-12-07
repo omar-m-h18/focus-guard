@@ -380,6 +380,63 @@ class _FakeAccelGroup:
         self.bindings.append((accel_key, accel_mods, accel_flags, callback))
 
 
+class _FakeMenuItem(_FakeWidget):
+    def __init__(self, label=""):
+        super().__init__()
+        self.label = label
+
+
+class _FakeMenu(_FakeWidget):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+        self.shown = False
+        self.popup_calls = []
+
+    def append(self, item):
+        self.items.append(item)
+
+    def show_all(self):
+        self.shown = True
+
+    def popup(
+        self,
+        parent_menu_shell,
+        parent_menu_item,
+        func,
+        data,
+        button,
+        activate_time,
+    ):
+        self.popup_calls.append(
+            (
+                parent_menu_shell,
+                parent_menu_item,
+                func,
+                data,
+                button,
+                activate_time,
+            )
+        )
+
+
+class _FakeStatusIcon(_FakeWidget):
+    def __init__(self, icon_name=None):
+        super().__init__()
+        self.icon_name = icon_name
+        self.tooltip_text = None
+        self.visible = False
+
+    def set_from_icon_name(self, icon_name):
+        self.icon_name = icon_name
+
+    def set_tooltip_text(self, text):
+        self.tooltip_text = text
+
+    def set_visible(self, visible):
+        self.visible = bool(visible)
+
+
 def _buf_text(buf):
     return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
 
@@ -408,6 +465,8 @@ class _HeadlessGuiMixin:
         created_expanders = []
         created_dialogs = []
         created_accels = []
+        created_menus = []
+        created_status_icons = []
 
         def make_box(*args, **kwargs):
             box = _FakeBox(*args, **kwargs)
@@ -494,6 +553,16 @@ class _HeadlessGuiMixin:
             created_accels.append(ag)
             return ag
 
+        def make_menu():
+            menu = _FakeMenu()
+            created_menus.append(menu)
+            return menu
+
+        def make_status_icon(icon_name=None):
+            icon = _FakeStatusIcon(icon_name=icon_name)
+            created_status_icons.append(icon)
+            return icon
+
         # Resolve GI Button subclasses before patching Gtk.Button, because
         # PyGObject inspects the parent class when lazily loading a subclass.
         _ = (
@@ -502,6 +571,9 @@ class _HeadlessGuiMixin:
             gui.Gtk.Button,
             gui.Gtk.Expander,
             gui.Gtk.Dialog,
+            gui.Gtk.Menu,
+            gui.Gtk.MenuItem,
+            gui.Gtk.StatusIcon,
         )
 
         label_mock = stack.enter_context(
@@ -536,6 +608,27 @@ class _HeadlessGuiMixin:
             mock.patch.object(gui.Gtk, "Expander", side_effect=make_expander)
         )
         expander_mock.new_with_mnemonic.side_effect = make_mnemonic_expander
+
+        status_icon_mock = stack.enter_context(
+            mock.patch.object(gui.Gtk, "StatusIcon")
+        )
+        status_icon_mock.new_from_icon_name.side_effect = make_status_icon
+        status_icon_mock.position_menu = object()
+
+        fake_indicator_cls = mock.MagicMock()
+        fake_ayatana = types.SimpleNamespace(
+            Indicator=fake_indicator_cls,
+            IndicatorCategory=types.SimpleNamespace(APPLICATION_STATUS=0),
+            IndicatorStatus=types.SimpleNamespace(ACTIVE=1, PASSIVE=0),
+        )
+        stack.enter_context(
+            mock.patch.object(
+                gui.gi.repository,
+                "AyatanaAppIndicator3",
+                fake_ayatana,
+                create=True,
+            )
+        )
 
         mocks = {
             "Window": stack.enter_context(mock.patch.object(gui.Gtk, "Window")),
@@ -587,6 +680,14 @@ class _HeadlessGuiMixin:
                     gui.Gtk, "AccelGroup", side_effect=make_accel_group
                 )
             ),
+            "Menu": stack.enter_context(
+                mock.patch.object(gui.Gtk, "Menu", side_effect=make_menu)
+            ),
+            "MenuItem": stack.enter_context(
+                mock.patch.object(gui.Gtk, "MenuItem", side_effect=_FakeMenuItem)
+            ),
+            "StatusIcon": status_icon_mock,
+            "AyatanaAppIndicator3": fake_ayatana,
             "accelerator_parse": stack.enter_context(
                 mock.patch.object(
                     gui.Gtk,
@@ -616,6 +717,8 @@ class _HeadlessGuiMixin:
             "expanders": created_expanders,
             "dialogs": created_dialogs,
             "accel_groups": created_accels,
+            "menus": created_menus,
+            "status_icons": created_status_icons,
         }
 
         if not spawn_threads:
@@ -853,10 +956,19 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         for txt in mnemonic_texts:
             idx = txt.index("_")
             chars.append(txt[idx + 1].lower())
-        self.assertEqual(len(chars), 11)
+        self.assertEqual(len(chars), 13)
         self.assertEqual(
             set(chars),
-            {"w", "g", "t", "f", "m", "p", "n", "s", "c", "a", "d"},
+            {"w", "g", "t", "f", "m", "y", "p", "b", "n", "s", "c", "a", "d"},
+        )
+        self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
+        self.assertEqual(
+            self.app.snooze_btn.tooltip_text,
+            "Pause monitoring for 5 minutes with automatic resume",
+        )
+        self.assertEqual(
+            self.app.snooze_btn.get_accessible().description,
+            "Start or end a 5-minute auto-resuming break",
         )
 
         # Alert banner starts hidden with no_show_all and ATK name.
@@ -1163,7 +1275,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         # First tick at t=1000.0, then t=1008.0 (>= grace_sec=8.0) -> strayed
         timestamps = iter([1000.0, 1004.0, 1008.0])
         fake_time = types.SimpleNamespace(
-            time=lambda: next(timestamps),
+            time=time.time,
+            monotonic=lambda: next(timestamps),
             strftime=time.strftime,
         )
         self.app.sound = True
@@ -1202,6 +1315,53 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(notify_flag)
         self.assertTrue(sound_flag)
 
+    def test_wall_clock_jump_does_not_disrupt_grace_or_session_timing(self):
+        off_task = {
+            "win_id": "0x10",
+            "title": "Cat Videos",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": "https://youtube.com",
+            "idle_ms": 100,
+        }
+        mono_ts = iter([100.0, 104.0, 106.0, 108.0])
+        wall_jumps = [5000.0, 1000.0, 999999.0, 500.0]
+        wall_val = {"v": wall_jumps[0]}
+        fake_time = types.SimpleNamespace(
+            time=lambda: wall_val["v"],
+            monotonic=lambda: next(mono_ts),
+            strftime=time.strftime,
+        )
+
+        with (
+            mock.patch.object(gui, "time", fake_time),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            wall_val["v"] = wall_jumps[0]
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_state.label, "OFF TASK (0s / 8s)")
+            self.assertAlmostEqual(self.app._off_sec, 0.0)
+
+            wall_val["v"] = wall_jumps[1]
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_state.label, "OFF TASK (4s / 8s)")
+            self.assertAlmostEqual(self.app._off_sec, 4.0)
+            self.assertFalse(self.app.alert_banner.visible)
+
+            wall_val["v"] = wall_jumps[2]
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_state.label, "OFF TASK (6s / 8s)")
+            self.assertAlmostEqual(self.app._off_sec, 6.0)
+            self.assertFalse(self.app.alert_banner.visible)
+
+            wall_val["v"] = wall_jumps[3]
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_state.label, "DISTRACTED")
+            self.assertAlmostEqual(self.app._off_sec, 8.0)
+            self.assertEqual(self.app._alert_count, 1)
+            self.assertTrue(self.app.alert_banner.visible)
+
     def test_trust_and_flag_buttons_reevaluate_immediately_and_persist(self):
         sample = {
             "win_id": "0x20",
@@ -1214,7 +1374,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         }
         timestamps = iter([2000.0, 2008.0, 2009.0, 2010.0, 2018.0])
         fake_time = types.SimpleNamespace(
-            time=lambda: next(timestamps),
+            time=time.time,
+            monotonic=lambda: next(timestamps),
             strftime=time.strftime,
         )
         with (
@@ -1285,6 +1446,92 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
         self.assertEqual(self.app.rules.list_rules()["trusted_apps"], [])
         self.assertEqual(self.app.feedback.label, "Removed rule: gimp")
+
+    def test_show_summary_dialog_reads_log_and_formats_reports(self):
+        summary_btn = [
+            b for b in self.mocks["buttons"] if b.label == "Daily summar_y…"
+        ][0]
+        self.assertTrue(summary_btn.mnemonic)
+        self.assertEqual(
+            summary_btn.tooltip_text,
+            "View today's and 7-day focus summary",
+        )
+        self.assertEqual(
+            summary_btn.get_accessible().description,
+            "Open dialog showing focus summary from activity logs",
+        )
+        clicked_cbs = [
+            cb for sig, cb in summary_btn.connected if sig == "clicked"
+        ]
+        self.assertEqual(len(clicked_cbs), 1)
+
+        now = time.time()
+        records = [
+            {
+                "ts": now - 60.0,
+                "on_task": True,
+                "proc": "vim",
+                "title": "editor",
+                "alert": False,
+            },
+            {
+                "ts": now - 3 * 86400.0,
+                "on_task": False,
+                "proc": "firefox",
+                "title": "Cat Videos",
+                "alert": True,
+            },
+        ]
+        with open(self.app.monitor._log_file, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec) + "\n")
+
+        with (
+            mock.patch.object(
+                gui.summary,
+                "read_log_records",
+                wraps=gui.summary.read_log_records,
+            ) as read_spy,
+            mock.patch.object(
+                gui.summary,
+                "summarize",
+                wraps=gui.summary.summarize,
+            ) as sum_spy,
+            mock.patch.object(
+                gui.summary,
+                "format_summary",
+                wraps=gui.summary.format_summary,
+            ) as fmt_spy,
+        ):
+            clicked_cbs[0](summary_btn)
+
+        read_spy.assert_called_once_with(log_file=self.app.monitor._log_file)
+        self.assertEqual(sum_spy.call_count, 2)
+        self.assertEqual(sum_spy.call_args_list[0].kwargs["days"], 1)
+        self.assertEqual(sum_spy.call_args_list[1].kwargs["days"], 7)
+        self.assertEqual(fmt_spy.call_count, 2)
+
+        self.assertEqual(len(self.mocks["dialogs"]), 1)
+        dlg = self.mocks["dialogs"][0]
+        self.assertEqual(dlg.title, "Focus Summary")
+        self.assertIs(dlg.transient_for, self.app.win)
+        self.assertEqual(dlg.flags, 0)
+        self.assertIn(("Close", gui.Gtk.ResponseType.CLOSE), dlg.buttons)
+        self.assertTrue(dlg.shown)
+        self.assertTrue(dlg.ran)
+        self.assertTrue(dlg.destroyed)
+
+        labels = dlg.get_content_area().children
+        self.assertEqual(len(labels), 2)
+        for lbl in labels:
+            self.assertEqual(lbl.xalign, 0.0)
+            self.assertTrue(lbl.line_wrap)
+            self.assertTrue(lbl.selectable)
+        self.assertIn("last 1 day, 1 samples", labels[0].label)
+        self.assertIn("100.0%", labels[0].label)
+        self.assertIn("last 7 days, 2 samples", labels[1].label)
+        self.assertIn("50.0%", labels[1].label)
+        self.assertIn("firefox (1)", labels[1].label)
 
     def test_on_sample_skips_alert_queue_when_notify_and_sound_disabled(self):
         off_task = {
@@ -1685,7 +1932,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
         timestamps = iter([1000.0, 1004.0])
         fake_time = types.SimpleNamespace(
-            time=lambda: next(timestamps),
+            time=time.time,
+            monotonic=lambda: next(timestamps),
             strftime=time.strftime,
         )
         with (
@@ -1728,7 +1976,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         }
         timestamps = iter([1000.0, 1001.0, 1002.0, 1003.0, 1004.0])
         fake_time = types.SimpleNamespace(
-            time=lambda: next(timestamps),
+            time=time.time,
+            monotonic=lambda: next(timestamps),
             strftime=time.strftime,
         )
         with (
@@ -1781,7 +2030,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         # dt between 1000->1004 is 4s; 1004->1065 is clamped to 5s; 1065->1073 is clamped to 5s.
         timestamps = iter([1000.0, 1004.0, 1065.0, 1073.0])
         fake_time = types.SimpleNamespace(
-            time=lambda: next(timestamps),
+            time=time.time,
+            monotonic=lambda: next(timestamps),
             strftime=time.strftime,
         )
         with (
@@ -1832,6 +2082,137 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.app._on_sample(self.app._generation, {"win_id": None, "idle_ms": 0})
         self.assertFalse(self.app.trust_btn.sensitive)
         self.assertFalse(self.app.flag_btn.sensitive)
+
+    def test_on_sample_handles_snoozed_outcome_and_resumes_after_expiry(self):
+        sample = {
+            "win_id": "0x10",
+            "title": "Cat Videos",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": "https://youtube.com",
+            "idle_ms": 100,
+        }
+        timestamps = iter([1005.0, 1031.0])
+        fake_time = types.SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: next(timestamps),
+            strftime=time.strftime,
+        )
+        self.app.alert_banner.set_label("ALERT: Strayed")
+        self.app.alert_banner.show()
+        self.app.monitor.start_snooze(30.0, now_mono=1000.0)
+
+        with (
+            mock.patch.object(gui, "time", fake_time),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(self.app._on_sample(self.app._generation, sample))
+            self.assertEqual(self.app.hero_state.label, "SNOOZED (0m 25s)")
+            self.assertIn(
+                "fg-paused", self.app.hero_state.get_style_context().classes
+            )
+            self.assertEqual(
+                self.app.why_label.label,
+                "Why: On a 5-minute break — monitoring auto-resumes when timer ends",
+            )
+            self.app.win.set_title.assert_called_with("focus-guard — Snoozed")
+            self.assertFalse(self.app.alert_banner.visible)
+            self.assertFalse(self.app.grace_bar.visible)
+
+            # Once snooze expires, sample is evaluated normally and resets break button.
+            self.app.snooze_btn.set_label("End _Break")
+            self.assertFalse(self.app._on_sample(self.app._generation, sample))
+            self.assertEqual(self.app.hero_state.label, "OFF TASK (0s / 8s)")
+            self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
+            self.assertEqual(
+                self.app.feedback.label, "Break ended — monitoring resumed"
+            )
+
+    def test_snooze_button_toggles_5m_break_and_auto_resumes(self):
+        clicked_cbs = [
+            cb for sig, cb in self.app.snooze_btn.connected if sig == "clicked"
+        ]
+        self.assertEqual(len(clicked_cbs), 1)
+
+        self.app.alert_banner.set_label("ALERT: Strayed")
+        self.app.alert_banner.show()
+        self.app.grace_bar.show()
+
+        with (
+            mock.patch.object(
+                self.app.monitor,
+                "snooze_remaining",
+                side_effect=[0.0, 295.0],
+            ),
+            mock.patch.object(
+                self.app.monitor, "start_snooze"
+            ) as start_m,
+            mock.patch.object(
+                self.app.monitor, "cancel_snooze"
+            ) as cancel_m,
+        ):
+            # Start 5-minute break
+            clicked_cbs[0](self.app.snooze_btn)
+            start_m.assert_called_once_with(gui.SNOOZE_SEC)
+            self.assertEqual(gui.SNOOZE_SEC, 300)
+            self.assertEqual(self.app.snooze_btn.label, "End _Break")
+            self.assertFalse(self.app.alert_banner.visible)
+            self.assertFalse(self.app.grace_bar.visible)
+            self.assertEqual(self.app.hero_state.label, "SNOOZED (5m 00s)")
+            self.assertIn(
+                "fg-paused", self.app.hero_state.get_style_context().classes
+            )
+            self.assertEqual(
+                self.app.why_label.label,
+                "Why: On a 5-minute break — auto-resumes automatically",
+            )
+            self.assertEqual(
+                self.app.feedback.label,
+                "Break started (5m) — monitoring will auto-resume",
+            )
+            self.app.win.set_title.assert_called_with("focus-guard — Snoozed")
+
+            # End break manually
+            clicked_cbs[0](self.app.snooze_btn)
+            cancel_m.assert_called_once_with()
+            self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
+            self.assertEqual(self.app.hero_state.label, "ON TASK")
+            self.assertIn(
+                "fg-on", self.app.hero_state.get_style_context().classes
+            )
+            self.assertEqual(
+                self.app.why_label.label,
+                "Why: Break ended — monitoring resumed",
+            )
+            self.assertEqual(
+                self.app.feedback.label, "Break ended — monitoring resumed"
+            )
+
+        # Auto-resume via _on_sample outcome["snooze_resumed"] resets button & feedback.
+        self.app.snooze_btn.set_label("End _Break")
+        sample = {
+            "win_id": "0x1",
+            "title": "python terminal",
+            "cls": "xfce4-terminal",
+            "proc": "bash",
+            "cwd": "/tmp",
+            "url": None,
+            "idle_ms": 100,
+        }
+        with mock.patch.object(
+            self.app.monitor,
+            "step",
+            return_value={
+                "kind": "no_window",
+                "snooze_resumed": True,
+            },
+        ):
+            self.app._on_sample(self.app._generation, sample)
+        self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
+        self.assertEqual(
+            self.app.feedback.label, "Break ended — monitoring resumed"
+        )
 
 
 class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
@@ -1920,8 +2301,93 @@ class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
                 self.assertFalse(t.is_alive(), f"Thread {t.name} did not stop")
 
 
+class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
+    def test_delete_event_returns_false_without_tray_and_hides_with_tray(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        self.assertIsNone(app._tray)
+
+        # Without tray, delete-event returns False so destroy quits normally.
+        self.assertFalse(app._on_delete_event())
+        app.win.hide.assert_not_called()
+
+        # With tray present, delete-event hides window and returns True.
+        app._tray = {"kind": "status_icon", "status_icon": _FakeStatusIcon()}
+        self.assertTrue(app._on_delete_event())
+        app.win.hide.assert_called_once_with()
+
+    def test_toggle_window_visibility_hides_or_shows_and_presents(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+
+        app.win.get_visible.return_value = True
+        app._toggle_window_visibility()
+        app.win.hide.assert_called_once_with()
+        app.win.present.assert_not_called()
+
+        app.win.reset_mock()
+        app.win.get_visible.return_value = False
+        app._toggle_window_visibility()
+        app.win.show_all.assert_called_once_with()
+        app.win.present.assert_called_once_with()
+        app.win.hide.assert_not_called()
+
+    def test_init_tray_indicator_and_status_icon_fallback_and_cleanup(self):
+        fake_screen = object()
+        with mock.patch.object(
+            gui.Gdk.Screen, "get_default", return_value=fake_screen
+        ):
+            mocks = self._enter_gtk_patches(spawn_threads=False)
+            app = gui.App(
+                "python terminal", 1.0, rules_path=self._make_rules_path()
+            )
+
+        self.assertIsNotNone(app._tray)
+        self.assertEqual(app._tray["kind"], "indicator")
+        self.assertEqual(len(mocks["menus"]), 1)
+        menu = mocks["menus"][0]
+        self.assertTrue(menu.shown)
+        self.assertEqual(
+            [item.label for item in menu.items],
+            [
+                "Show / Hide Window",
+                "Pause / Resume",
+                "Break 5m / End Break",
+                "Quit",
+            ],
+        )
+        ind = app._tray["indicator"]
+        app._update_tray("Focus Guard — Distracted", icon_name="dialog-warning")
+        ind.set_icon_full.assert_called_with(
+            "dialog-warning", "Focus Guard — Distracted"
+        )
+        app._on_destroy()
+        ind.set_status.assert_called_with(
+            mocks["AyatanaAppIndicator3"].IndicatorStatus.PASSIVE
+        )
+        self.assertIsNone(app._tray)
+
+        # Fallback to Gtk.StatusIcon when AyatanaAppIndicator3 is unavailable
+        with mock.patch.object(
+            gui.gi, "require_version", side_effect=ValueError("missing")
+        ):
+            tray = app._init_tray()
+        self.assertIsNotNone(tray)
+        self.assertEqual(tray["kind"], "status_icon")
+        app._tray = tray
+        status_icon = tray["status_icon"]
+        self.assertTrue(status_icon.visible)
+        self.assertEqual(status_icon.icon_name, "appointment-soon")
+        app._update_tray("Focus Guard — Paused", icon_name="media-playback-pause")
+        self.assertEqual(status_icon.icon_name, "media-playback-pause")
+        self.assertEqual(status_icon.tooltip_text, "Focus Guard — Paused")
+        app._on_destroy()
+        self.assertFalse(status_icon.visible)
+        self.assertIsNone(app._tray)
+
+
 class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
-    def test_evaluate_and_apply_writes_state_and_log_and_on_destroy_marks_stopped(self):
+    def test_on_sample_writes_state_and_log_and_on_destroy_marks_stopped(self):
         self._enter_gtk_patches(spawn_threads=False)
         rules_path = self._make_rules_path()
         state_dir = os.path.dirname(rules_path)
@@ -1938,7 +2404,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
             "cwd": "/tmp",
             "idle_ms": 0,
         }
-        app._evaluate_and_apply(sample)
+        app._on_sample(app._generation, sample)
 
         self.assertTrue(os.path.exists(state_file))
         with open(state_file, "r") as f:

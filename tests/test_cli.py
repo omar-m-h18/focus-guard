@@ -340,6 +340,13 @@ class TestHelp(unittest.TestCase):
         self.assertIn("default: 10", log_help)
         self.assertIn("examples:", log_help)
 
+        summary_help = " ".join(self._capture_help(cli.main, ["summary", "--help"]).split())
+        self.assertIn("--days", summary_help)
+        self.assertIn("--week", summary_help)
+        self.assertIn("--file", summary_help)
+        self.assertIn("--json", summary_help)
+        self.assertIn("examples:", summary_help)
+
         rules_help = " ".join(self._capture_help(cli.main, ["rules", "--help"]).split())
         self.assertIn("list", rules_help)
         self.assertIn("trust", rules_help)
@@ -356,10 +363,21 @@ class TestHelp(unittest.TestCase):
 
 
 class TestStart(_CliTempStateMixin, unittest.TestCase):
-    def _run_start(self, argv, samples, timestamps, notify_ok=True, bell_ok=True):
+    def _run_start(
+        self,
+        argv,
+        samples,
+        timestamps,
+        notify_ok=True,
+        bell_ok=True,
+        wall_timestamps=None,
+    ):
         """Run `cli.main(argv)` deterministically over mocked samples and time."""
         idx = {"i": 0}
         current_ts = {"val": timestamps[0] if timestamps else 1000.0}
+        current_wall = {
+            "val": wall_timestamps[0] if wall_timestamps else current_ts["val"]
+        }
         handlers = {}
         nap_count = {"n": 0}
 
@@ -371,6 +389,11 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
             idx["i"] += 1
             if i < len(timestamps):
                 current_ts["val"] = timestamps[i]
+            if wall_timestamps is not None:
+                if i < len(wall_timestamps):
+                    current_wall["val"] = wall_timestamps[i]
+            elif i < len(timestamps):
+                current_wall["val"] = timestamps[i]
             return samples[i]
 
         def fake_nap(stopped, _interval):
@@ -379,9 +402,9 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
                 handlers[signal.SIGINT](signal.SIGINT, None)
 
         fake_time = types.SimpleNamespace(
-            time=lambda: current_ts["val"],
+            time=lambda: current_wall["val"],
             strftime=time.strftime,
-            monotonic=time.monotonic,
+            monotonic=lambda: current_ts["val"],
             sleep=lambda _s: None,
         )
 
@@ -680,6 +703,97 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("desktop notification failed", err)
         self.assertIn("alert sound failed", err)
 
+    def test_start_wall_clock_jump_does_not_disrupt_grace_timing(self):
+        off_task = {
+            "win_id": "0x100",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/home/user",
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+        samples = [dict(off_task) for _ in range(4)]
+        mono_timestamps = [100.0, 102.0, 104.0, 106.0]
+        wall_timestamps = [5000.0, 1000.0, 999999.0, 500.0]
+
+        rc, _out, _err, notify_mock, bell_mock = self._run_start(
+            ["start", "--task", "python coding", "--grace", "5.0", "--notify", "--sound"],
+            samples,
+            mono_timestamps,
+            wall_timestamps=wall_timestamps,
+        )
+
+        self.assertEqual(rc, 0)
+        notify_mock.assert_called_once()
+        bell_mock.assert_called_once_with()
+
+        with open(self.state_file) as f:
+            state_data = json.load(f)
+        self.assertEqual(state_data["state"], "strayed")
+        self.assertEqual(state_data["off_task_sec"], 6.0)
+
+        with open(self.log_file) as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(len(records), 4)
+        self.assertEqual([r["state"] for r in records], ["on_task", "on_task", "on_task", "strayed"])
+        self.assertEqual([r["alert"] for r in records], [False, False, False, True])
+
+    def test_start_ignores_own_pid_samples(self):
+        on_task = {
+            "win_id": "0x200",
+            "pid": os.getpid() + 1,
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "cwd": "/home/user/coding",
+            "url": None,
+            "idle_ms": 50,
+        }
+        own_pid_off_task = {
+            "win_id": "0x999",
+            "pid": os.getpid(),
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/home/user",
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 50,
+        }
+        samples = [
+            on_task,
+            dict(own_pid_off_task),
+            dict(own_pid_off_task),
+            dict(own_pid_off_task),
+        ]
+        timestamps = [1000.0, 1001.0, 1002.0, 1003.0]
+
+        rc, out, err, notify_mock, bell_mock = self._run_start(
+            ["start", "--task", "python coding", "--grace", "1.0", "--notify", "--sound"],
+            samples,
+            timestamps,
+        )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertNotIn("strayed", out)
+        self.assertNotIn("no active window", out)
+        self.assertNotIn("monitoring paused", out)
+        self.assertNotIn("monitoring resumed", out)
+        notify_mock.assert_not_called()
+        bell_mock.assert_not_called()
+
+        with open(self.state_file) as f:
+            state_data = json.load(f)
+        self.assertEqual(state_data["status"], "stopped")
+        self.assertEqual(state_data["state"], "on_task")
+        self.assertEqual(state_data["title"], "python coding")
+
+        with open(self.log_file) as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["title"], "python coding")
+
 
 class TestRules(_CliTempStateMixin, unittest.TestCase):
     def test_rules_no_action_returns_1(self):
@@ -749,6 +863,111 @@ class TestRules(_CliTempStateMixin, unittest.TestCase):
                     rc = cli.main(["rules", action, "   "])
                 self.assertEqual(rc, 1)
                 self.assertIn("must not be empty", err.getvalue())
+
+
+class TestSummary(_CliTempStateMixin, unittest.TestCase):
+    def _write_records(self, path, records):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            for rec in records:
+                f.write(json.dumps(rec) + "\n")
+
+    def test_summary_empty_log(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "No activity recorded in this period.")
+
+        cli._ensure_dirs()
+        with open(self.log_file, "w", encoding="utf-8") as f:
+            f.write("")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "No activity recorded in this period.")
+
+    def test_summary_populated_log_human_readable(self):
+        now = time.time()
+        records = [
+            {"ts": now - 3 * 86400.0, "proc": "steam", "on_task": False, "alert": True},
+            {"ts": now - 60.0, "proc": "code", "on_task": True, "alert": False},
+            {"ts": now - 58.0, "proc": "code", "on_task": True, "alert": False},
+            {"ts": now - 56.0, "proc": "firefox", "on_task": False, "alert": True},
+        ]
+        self._write_records(self.log_file, records)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("Focus summary (last 1 day, 3 samples):", text)
+        self.assertIn("Focus rate:       66.7%", text)
+        self.assertIn("Focused time:     3s", text)
+        self.assertIn("Off-task time:    2s", text)
+        self.assertIn("Longest streak:   3s", text)
+        self.assertIn("Alerts:           1", text)
+        self.assertIn("Top distractions: firefox (1)", text)
+
+    def test_summary_week_and_custom_file(self):
+        now = time.time()
+        custom_log = os.path.join(self._tmpdir.name, "custom.jsonl")
+        records = [
+            {"ts": now - 10 * 86400.0, "proc": "vlc", "on_task": False, "alert": True},
+            {"ts": now - 3 * 86400.0, "proc": "steam", "on_task": False, "alert": True},
+            {"ts": now - 60.0, "proc": "code", "on_task": True, "alert": False},
+        ]
+        self._write_records(custom_log, records)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary", "--week", "--file", custom_log])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("Focus summary (last 7 days, 2 samples):", text)
+        self.assertIn("Focus rate:       50.0%", text)
+        self.assertIn("Top distractions: steam (1)", text)
+        self.assertNotIn("vlc", text)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary", "--week", "--days", "0", "--file", custom_log])
+        self.assertEqual(rc, 0)
+        self.assertIn("last 7 days, 2 samples", out.getvalue())
+
+    def test_summary_json(self):
+        now = time.time()
+        records = [
+            {"ts": now - 60.0, "proc": "code", "on_task": True, "alert": False},
+            {"ts": now - 58.0, "proc": "code", "on_task": True, "alert": False},
+            {"ts": now - 56.0, "proc": "firefox", "on_task": False, "alert": True},
+        ]
+        self._write_records(self.log_file, records)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["summary", "--days", "2", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["days"], 2)
+        self.assertEqual(data["samples"], 3)
+        self.assertEqual(data["on_task_samples"], 2)
+        self.assertEqual(data["off_task_samples"], 1)
+        self.assertEqual(data["focus_pct"], 66.7)
+        self.assertEqual(data["alerts"], 1)
+        self.assertEqual(data["top_distractions"], [["firefox", 1]])
+        self.assertEqual(data["top_apps"], [["code", 2], ["firefox", 1]])
+
+    def test_summary_invalid_days_returns_1(self):
+        for val in ("0", "-2"):
+            with self.subTest(val=val):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = cli.main(["summary", "--days", val])
+                self.assertEqual(rc, 1)
+                self.assertIn("--days", err.getvalue())
 
 
 if __name__ == "__main__":

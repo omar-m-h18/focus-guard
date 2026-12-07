@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "focus-guard"
+version = "0.1.0"
+description = "Offline, privacy-first Linux/X11 task-drift monitor"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+focus-guard = "focus_guard.cli:main"
+focus-guard-gui = "focus_guard.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["focus_guard*"]

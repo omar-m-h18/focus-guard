@@ -1,147 +1,169 @@
-# focus-guard
+# Focus Guard
 
-Offline micro-tool that monitors what you are doing on Linux/X11 and detects
-when you stray from your task. Rules + math only (no model, no network).
+**Offline, privacy-first task-drift monitor for Linux/X11.**
 
-## Verdict (from research)
+Focus Guard runs **100% locally** on your machine with **zero network access, zero telemetry, and no cloud or ML model** — just deterministic rules, lightweight math, and plain-English `"Why?"` explanations for every verdict at ~20 MB RSS.
 
-- This machine: Intel Core i5-2430M (2.4 GHz, no AVX2), 3.7 GiB RAM (~0.85 GiB
-  free), no GPU, no pip (apt only).
-- Fine-tuning a tiny model is not viable: no torch/onnxruntime in apt repos,
-  LoRA of even the smallest feasible LLM needs ~2.4 GiB peak, and time is the
-  binding constraint (minutes per step on this CPU).
-- Handcrafted rules + lightweight grace-period state machine run at
-  ~milliseconds per second, ~20 MB RSS, fully offline.
+- **Zero network by design**: no `socket`, `urllib`, `http`, or `requests` imports anywhere in the codebase. Your window titles, process names, working directories, and logs never leave `~/.local/state/focus-guard/`.
+- **Low-overhead & deterministic**: built with Python 3.12 stdlib + GTK3 (`python3-gi`), sampling at ~milliseconds per second (~20 MB RSS) so it runs comfortably even on older hardware (tested on an Intel Core i5-2430M with 3.7 GiB RAM).
+- **Explainable `"Why?"` verdicts**: every sample produces a human-readable reason (matched goal keyword, app alias, distraction keyword, or custom trust/flag rule) instead of an opaque score.
 
-## What it monitors (per sample, 1 Hz default)
+---
 
-- Active window id, title, WM_CLASS
-- The active window's process (comm) and cwd (via /proc)
-- Any http(s) URL in the window title
-- Idle time (ms since last input, via the XScreenSaver libXss extension)
+## System Pipeline
 
-## How it works (Detection)
+```mermaid
+flowchart LR
+    S["signals.py<br/>X11 window, /proc, URL, libXss idle"] --> M["matcher.py<br/>Task tokens, RuleStore, Evaluator"]
+    M --> D["detector.py<br/>Grace-period state machine"]
+    D --> P["state.py<br/>state.json + log.jsonl"]
+    D --> N["notifier.py<br/>notify-send + bell sound"]
+    P --> C["CLI<br/>status, log, summary"]
+    D --> G["GTK3 GUI + Tray<br/>Hero card, Why?, Break 5m, Rules"]
+```
 
-- **Stopword-aware goal parsing** (`Task`): parses `--task` (or the GUI goal
-  entry) into lowercase alphanumeric keywords, stripping common stopwords
-  (e.g. `am`, `doing`, `focus`, `for`, `goal`, `on`, `the`, `to`, `with`) while
-  falling back to all tokens if every word is a stopword.
-- **Persistent user rules** (`RuleStore` at
-  `~/.local/state/focus-guard/rules.json`): user-defined `trusted_apps`,
-  `flagged_apps`, `trusted_keywords`, and `flagged_keywords` take precedence
-  over built-in heuristics.
-- **Built-in distraction keywords**: known distraction terms (e.g. `youtube`,
-  `reddit`, `tiktok`, `instagram`, `twitter`, `netflix`, `twitch`, `facebook`,
-  `9gag`) immediately flag a window as off-task, unless the keyword is part of
-  your current goal.
-- **Multi-signal matching** (`Evaluator`): matches goal keywords against
-  `WM_CLASS`, `proc`, `title`, `cwd`, and `url` using exact token matches,
-  prefix matches (for goal tokens of 3+ characters), and built-in app aliases
-  (e.g. `terminal`/`cli`/`shell`, `code`/`coding`/`programming`/`editor`,
-  `browser`/`web`).
-- **Grace period & recovery** (`Detector`): transitions from `on_task` to
-  `strayed` after `--grace` continuous seconds off-task (default `30 s`),
-  firing a one-shot alert; recovers to `on_task` after `2` consecutive
-  on-task samples (`recover_samples=2`), re-arming alerts.
+1. **Signal collection (`signals.py`)**: reads the active X11 window ID, title (`WM_NAME` / `_NET_WM_NAME`), `WM_CLASS`, `_NET_WM_PID`, process name (`/proc/<pid>/comm`) and working directory (`/proc/<pid>/cwd`), any `http(s)://` URL in the title, and input idle time (`idle_ms` via XScreenSaver `libXss`).
+2. **Rule evaluation (`matcher.py`)**: parses your goal into stopword-filtered tokens (`Task`), applies persistent user rules (`RuleStore`) first, then built-in distraction keywords and multi-signal/alias matching (`Evaluator`), returning `on_task` plus a plain-English `reason`.
+3. **Grace-period state machine (`detector.py`)**: transitions `on_task` → `grace` → `strayed` after continuous off-task seconds reach `grace_sec` (default `30 s`), firing a one-shot alert and recovering to `on_task` after `2` consecutive on-task samples (`recover_samples=2`).
+4. **Persistence (`state.py`)**: atomically updates `~/.local/state/focus-guard/state.json`, holds a single-instance `fcntl.flock` lock (`focus-guard.lock`), and appends events to `~/.local/state/focus-guard/log.jsonl` (rotating to `log.jsonl.1` at 1 MiB).
+5. **Surfacing (`notifier.py`, `cli.py`, `gui.py`)**: sends optional desktop notifications (`notify-send`) and sound alerts (`paplay` / `pw-play` / `canberra-gtk-play`), serves CLI reports, and drives the GTK3 desktop window + optional system tray.
 
-## CLI
+Idle time over `30 s`, missing active windows, and focusing the Focus Guard GUI window itself are automatically skipped/paused so they do not trigger false drift alerts.
 
-    ./focus-guard start --task "focus guard python terminal" [--interval 1]
-        [--grace 30] [--notify] [--sound]
-    ./focus-guard status [--json]
-    ./focus-guard log [--file PATH] [--follow] [--tail] [--lines N]
-    ./focus-guard rules {list,trust,flag,remove}
+---
 
-- `start`: monitors the active window at `--interval` seconds (default `1`)
-  with `--grace` seconds before alerting (default `30`; `--hyst` is accepted as
-  an alias). Alerts default to **off**; pass `--notify` for desktop
-  notifications and/or `--sound` for the alert bell.
-- `status`: prints a plain-English summary (including `State`, `Window`,
-  `Process`, `Why`, `Idle`, `Alert`, `Last updated`) of
-  `~/.local/state/focus-guard/state.json` (or raw JSON with `--json`).
-- `log`: prints `~/.local/state/focus-guard/log.jsonl` (or `--file PATH`);
-  `--follow` streams new lines via `tail -f`, and `--tail` prints the last
-  `--lines` (default 10) lines.
-- `rules`: manages persistent rules in `~/.local/state/focus-guard/rules.json`:
-  - `rules list` — show all trusted/flagged apps and keywords
+## Installation
+
+### 1. System packages (Debian / Ubuntu)
+
+```bash
+sudo apt install x11-utils wmctrl libnotify-bin pulseaudio-utils \
+  sound-theme-freedesktop zenity libxss1 procps \
+  python3-gi gir1.2-gtk-3.0
+```
+
+> **Note:** An active **X11** session (`DISPLAY=:0.0`) is required; Wayland is unsupported.
+
+### 2. Install the package (optional)
+
+Focus Guard uses zero third-party Python dependencies (`dependencies = []` in `pyproject.toml`), relying on Python 3.12+ stdlib and system `python3-gi`.
+
+Using `pipx` (with system site packages so the GUI can import `gi`):
+
+```bash
+pipx install --system-site-packages .
+```
+
+Or editable install inside a virtual environment with system site packages:
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -e .
+```
+
+This installs both `focus-guard` (CLI) and `focus-guard-gui` (GTK3 GUI) entry points.
+
+### 3. Run directly from the repository (no install required)
+
+- **GUI (one-click launcher)**: `./launch.sh` (if already running, raises the existing window via `wmctrl` or notifies via `zenity` / `notify-send`; also surfaces missing `python3` or `python3-gi` graphically).
+- **CLI**: `./focus-guard --help`
+- **Desktop entry**:
+
+```bash
+cp focus-guard.desktop ~/Desktop/
+chmod +x ~/Desktop/focus-guard.desktop
+gio set ~/Desktop/focus-guard.desktop metadata::trusted true
+cp focus-guard.desktop ~/.local/share/applications/
+```
+
+*(The `~/.local/share/applications/` copy does not require `+x`.)*
+
+---
+
+## CLI Usage
+
+```bash
+focus-guard start --task "python terminal focus" [--interval 1] [--grace 30] [--notify] [--sound]
+focus-guard status [--json]
+focus-guard log [--file PATH] [--follow] [--tail] [--lines N]
+focus-guard summary [--days N] [--week] [--file PATH] [--json]
+focus-guard rules {list,trust,flag,remove}
+```
+
+- **`start`**: monitors the active X11 window every `--interval` seconds (default `1.0`) with `--grace` seconds continuously off-task before alerting (default `30.0`; `--hyst` is accepted as an alias). Alerts default to **off** in CLI mode; pass `--notify` for desktop notifications and/or `--sound` for the alert bell.
+- **`status`**: prints a plain-English snapshot (`Status`, `State`, `Window`, `Process`, `Why`, `Idle`, `Alert`, `Last updated`) from `~/.local/state/focus-guard/state.json`, or raw JSON with `--json`.
+- **`log`**: prints `~/.local/state/focus-guard/log.jsonl` (or `--file PATH`). Use `--tail` (with `--lines` / `-n`, default `10`) for recent entries or `--follow` to stream live via `tail -f`.
+- **`summary`**: aggregates `log.jsonl` (including rotated `log.jsonl.1`) over the trailing `--days` (default `1`) or `--week` (`7` days). Outputs focus rate (`%`), focused time, off-task time, longest streak, alert count, and top distractions — or raw JSON with `--json`.
+- **`rules`**: manages persistent user rules in `~/.local/state/focus-guard/rules.json`:
+  - `rules list` — show all saved rules
   - `rules trust <app>` — trust an app process name or `WM_CLASS`
   - `rules flag <app>` — flag an app process name or `WM_CLASS` as a distraction
-  - `rules remove <kind> <value>` — remove a rule from `trusted_apps`,
-    `flagged_apps`, `trusted_keywords`, or `flagged_keywords`
+  - `rules remove <kind> <value>` — remove a rule from `trusted_apps`, `flagged_apps`, `trusted_keywords`, or `flagged_keywords`
 
-Dependencies (apt): `x11-utils` (`xprop`), `wmctrl`, `libnotify-bin`
-(`notify-send`), `pulseaudio-utils` (`paplay`), `sound-theme-freedesktop`
-(`bell.oga`), `zenity` (graphical launch error/status dialogs), `libxss1`,
-`procps`; GUI needs `python3-gi` + `gir1.2-gtk-3.0`.
+---
 
-## Files
+## Desktop GUI
 
-- focus_guard/signals.py - X11/proc/idle signal collection
-- focus_guard/matcher.py - goal parsing (`Task`), persistent rules (`RuleStore`), rule/alias evaluator (`Evaluator`)
-- focus_guard/detector.py - grace-period state machine (`grace_sec`, `recover_samples`)
-- focus_guard/notifier.py - notify-send + paplay/pw-play/canberra bell
-- focus_guard/cli.py - start/status/log/rules
-- focus_guard/gui.py - GTK3 GUI (hero status card, "Why?" explanation, Trust/Flag/Manage rules, activity log)
-- focus-guard - CLI launcher script
-- launch.sh - GUI one-click launcher script
+Launch via `focus-guard-gui`, `./launch.sh`, or:
 
-## One-click use
+```bash
+python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]
+```
 
-Double-click `focus-guard.desktop` (or run `./launch.sh`) — the GUI opens.
-A second click raises the existing window via `wmctrl` (or shows a notice via
-`zenity`/`notify-send` if it cannot be focused) instead of starting another
-instance. Missing `python3` or `python3-gi` dependencies are also surfaced
-graphically via `zenity`/`notify-send` when `DISPLAY` is set.
+In GUI mode, desktop notifications default to **on** (disable at startup with `--no-notify` or toggle in-app) and sound alerts default to **off** (enable with `--sound` or toggle in-app).
 
-To install as a menu/desktop entry:
+### GUI Features
 
-    cp focus-guard.desktop ~/Desktop/
-    chmod +x ~/Desktop/focus-guard.desktop
-    gio set ~/Desktop/focus-guard.desktop metadata::trusted true
-    cp focus-guard.desktop ~/.local/share/applications/
+- **Goal input & `Quick start:` presets**: enter any plain-English goal in **What are you working on?** + **Set Goal** (`Enter`), or click one-click presets: **Coding** (`python code terminal`), **Writing** (`writing docs notes`), **Studying** (`studying reading research`), or **Terminal** (`terminal shell cli`).
+- **Hero status card & `"Why?"` explanation**: displays live state (`ON TASK`, `OFF TASK`, `DISTRACTED`, `PAUSED`, `IDLE — PAUSED`, `SNOOZED`, or `NO ACTIVE WINDOW`), active window/process, a live grace-countdown bar, a persistent drift alert banner when strayed, and the plain-English `"Why?"` reason.
+- **One-click rule management**: click **Trust this app** (dynamically labeled `Trust "<app>"`) or **Flag as distraction** (`Flag "<app>"`) for the last external window, or open **Manage rules…** to inspect and remove saved app/keyword rules.
+- **5-minute auto-resuming break (`Break 5m`)**: pauses drift evaluation for 5 minutes (`SNOOZED (5m 00s)` countdown) and automatically resumes monitoring when the timer expires (or click **End Break** early).
+- **Daily summary (`Daily summary…`)**: opens a modal dialog displaying both the 1-day and 7-day focus summaries computed from `log.jsonl`.
+- **Live alert controls**: toggle **Pause monitoring** / **Resume monitoring**, **Notifications**, **Sound**, and **Nudge delay:** (`15s`, `30s`, `45s`, `60s`).
+- **Collapsible activity log**: expand **Recent activity** to inspect recent samples and verdicts, or click **Clear history** to clear the view without resetting drift state.
+- **Optional system tray**: uses `AyatanaAppIndicator3` when available (falling back to `Gtk.StatusIcon`). When a tray icon is active, closing the window hides it to the tray; the tray menu provides **Show / Hide Window**, **Pause / Resume**, **Break 5m / End Break**, and **Quit**.
 
-(The `~/.local/share/applications/` copy needs no +x.)
+### Keyboard Shortcuts & Mnemonics
 
-## GUI
+- **Shortcuts**: `Ctrl+Q` quits, `Ctrl+L` focuses the goal entry, `Escape` (in the goal entry) reverts unsaved edits.
+- **Mnemonics (`Alt+`)**: `Alt+W` (What are you working on?), `Alt+G` (Set Goal), `Alt+T` (Trust this app), `Alt+F` (Flag as distraction), `Alt+M` (Manage rules…), `Alt+Y` (Daily summary…), `Alt+P` / `Alt+R` (Pause / Resume monitoring), `Alt+B` (Break 5m / End Break), `Alt+N` (Notifications), `Alt+S` (Sound), `Alt+D` (Nudge delay), `Alt+A` (Recent activity), `Alt+C` (Clear history).
 
-    python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]
+---
 
-Opens a GTK3 window (`Focus Guard`) with a plain-English status card, `"Why?"`
-explanation, one-click rule controls, and a collapsible activity log. Requires
-`python3-gi` (`Gtk 3`) and an X display (Wayland is unsupported). Closing the
-window exits the process. Focusing the Focus Guard window itself is ignored
-during sampling, preserving the current status and last external window.
+## How Detection Works
 
-Alert defaults: GUI desktop notifications default to **on** (disable at startup
-with `--no-notify` or toggle in-app); sound alerts default to **off** (enable
-at startup with `--sound` or toggle in-app); grace period defaults to `30`
-seconds (`--grace` or via the in-GUI `Alert after:` selector).
+- **Stopword-aware goal parsing (`Task`)**: extracts lowercase alphanumeric keywords, stripping common stopwords (`am`, `doing`, `focus`, `for`, `goal`, `on`, `the`, `to`, `with`, etc.), falling back to all tokens if every word is a stopword.
+- **Rule precedence (`RuleStore` + `Evaluator`)**:
+  1. User-saved `flagged_apps` / `trusted_apps` / `flagged_keywords` / `trusted_keywords` (`~/.local/state/focus-guard/rules.json`).
+  2. Built-in distraction keywords (`youtube`, `reddit`, `tiktok`, `instagram`, `twitter`, `netflix`, `twitch`, `facebook`, `9gag`) unless explicitly part of your current goal.
+  3. Goal keyword matching across `WM_CLASS`, `proc`, `title`, `cwd`, and `url` (exact tokens, 3+ char prefixes, and `APP_ALIASES` such as `terminal`/`cli`/`shell`, `code`/`coding`/`programming`/`editor`, `browser`/`web`, `docs`/`writing`/`notes`).
 
-In-GUI controls & shortcuts:
+---
 
-- **What are you working on?** + **Set Goal**: enter a plain-English goal or
-  keywords and press `Enter` or click **Set Goal** to update the goal and reset
-  drift detection.
-- **Hero status card & "Why?"**: displays the current state (`ON TASK`,
-  `DISTRACTED`, `PAUSED`, or `IDLE — PAUSED`) alongside a plain-English `"Why?"`
-  explanation of the verdict.
-- **Trust this app** / **Flag as distraction** / **Manage rules…**: one-click
-  rule actions for the active app, plus a rules manager dialog to inspect or
-  remove saved rules.
-- **Pause monitoring / Resume monitoring**: toggle button to pause or resume
-  sampling and drift detection.
-- **Notifications** / **Sound**: checkboxes to toggle desktop notifications and
-  the alert bell sound live.
-- **Alert after:** (`15s` / `30s` / `45s` / `60s`): selector to adjust the
-  off-task grace period live.
-- **Clear history**: clears the displayed `Recent activity` log without
-  resetting drift state.
-- **Recent activity**: collapsible log expander showing recent window samples
-  and verdicts.
-- **Keyboard shortcuts**: `Ctrl+Q` quits, `Ctrl+L` focuses the goal entry,
-  `Escape` (in the goal entry) reverts unsaved edits.
-- **`Alt+` mnemonics**: `Alt+W` (What are you working on?), `Alt+G` (Set Goal),
-  `Alt+T` (Trust this app), `Alt+F` (Flag as distraction), `Alt+M` (Manage
-  rules…), `Alt+P` / `Alt+R` (Pause / Resume monitoring), `Alt+N`
-  (Notifications), `Alt+S` (Sound), `Alt+C` (Clear history), `Alt+A` (Recent
-  activity).
+## Project Layout
+
+- `focus_guard/signals.py` — X11 / `/proc` / `libXss` signal collection
+- `focus_guard/matcher.py` — `Task` parser, `RuleStore`, `Evaluator`, `APP_ALIASES`
+- `focus_guard/detector.py` — grace-period state machine (`Detector`)
+- `focus_guard/monitor.py` — shared `Monitor` orchestration (CLI + GUI)
+- `focus_guard/state.py` — atomic `state.json`, `focus-guard.lock`, `log.jsonl` persistence
+- `focus_guard/summary.py` — log reader and focus summary analytics
+- `focus_guard/notifier.py` — `notify-send` + `paplay` / `pw-play` / `canberra-gtk-play` alerts
+- `focus_guard/cli.py` — CLI (`start`, `status`, `log`, `summary`, `rules`)
+- `focus_guard/gui.py` — GTK3 desktop window and optional system tray
+- `focus-guard` / `launch.sh` / `focus-guard.desktop` — CLI, GUI, and desktop launchers
+- `pyproject.toml` / `LICENSE` — PEP 621 package metadata and MIT License
+
+---
+
+## Development & Verification
+
+```bash
+python3 -m py_compile focus_guard/*.py
+./scripts/check_constraints.sh
+DISPLAY="" python3 -m unittest discover -s tests -q
+```
+
+## License
+
+[MIT](LICENSE)
