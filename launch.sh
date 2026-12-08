@@ -18,7 +18,7 @@ _gui_error() {
     fi
 }
 
-if pgrep -f 'python3(\.[0-9]+)? -m focus_guard[.]gui' >/dev/null 2>&1; then
+if pgrep -f '(python3(\.[0-9]+)? -m focus_guard[.]gui|focus-guard-gui)' >/dev/null 2>&1; then
     # already running: try to bring its window to the front
     if command -v wmctrl >/dev/null 2>&1 && wmctrl -a "focus-guard" 2>/dev/null; then
         exit 0

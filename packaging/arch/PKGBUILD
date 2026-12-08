@@ -1,0 +1,107 @@
+# Maintainer: Omar <omar1810.haddad@gmail.com>
+# To build from the GitHub release tarball:
+#   makepkg -si
+# To build directly from a local repository checkout:
+#   FOCUS_GUARD_LOCAL=1 makepkg -si
+
+pkgname=focus-guard
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Offline, privacy-first Linux/X11 task-drift monitor"
+arch=('any')
+url="https://github.com/omar-m-h18/focus-guard"
+license=('MIT')
+depends=(
+    'python'
+    'python-gobject'
+    'gtk3'
+    'libnotify'
+    'xorg-xprop'
+    'wmctrl'
+    'libxss'
+    'libpulse'
+    'zenity'
+    'sound-theme-freedesktop'
+)
+optdepends=(
+    'libayatana-appindicator: system tray icon support'
+)
+makedepends=(
+    'python-build'
+    'python-installer'
+    'python-wheel'
+    'python-setuptools'
+)
+
+if [[ -n "${FOCUS_GUARD_LOCAL:-}" ]] && [[ -f "${startdir:-.}/../../pyproject.toml" ]]; then
+    source=()
+    sha256sums=()
+else
+    source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+    sha256sums=('SKIP')
+fi
+
+_resolve_src() {
+    if [[ -d "${srcdir}/${pkgname}-${pkgver}" ]]; then
+        printf '%s\n' "${srcdir}/${pkgname}-${pkgver}"
+    elif [[ -d "${srcdir}/local-src" ]]; then
+        printf '%s\n' "${srcdir}/local-src"
+    else
+        printf '%s\n' "$(cd "${startdir}/../.." && pwd)"
+    fi
+}
+
+prepare() {
+    if [[ ! -d "${srcdir}/${pkgname}-${pkgver}" ]] && [[ -f "${startdir}/../../pyproject.toml" ]]; then
+        local repo_root
+        repo_root="$(cd "${startdir}/../.." && pwd)"
+        rm -rf "${srcdir}/local-src"
+        mkdir -p "${srcdir}/local-src"
+        cp -a "${repo_root}/pyproject.toml" "${repo_root}/LICENSE" "${repo_root}/README.md" \
+            "${repo_root}/focus-guard.desktop" "${repo_root}/focus_guard" \
+            "${repo_root}/assets" "${repo_root}/tests" "${srcdir}/local-src/"
+        if [[ -f "${repo_root}/CHANGELOG.md" ]]; then
+            cp -a "${repo_root}/CHANGELOG.md" "${srcdir}/local-src/"
+        fi
+        find "${srcdir}/local-src" -name '__pycache__' -type d -exec rm -rf {} +
+    fi
+}
+
+build() {
+    local src_dir
+    src_dir="$(_resolve_src)"
+    cd "$src_dir"
+    python -m build --wheel --no-isolation
+}
+
+check() {
+    local src_dir
+    src_dir="$(_resolve_src)"
+    cd "$src_dir"
+    DISPLAY="" python -m unittest discover -s tests -v
+}
+
+package() {
+    local src_dir
+    src_dir="$(_resolve_src)"
+    cd "$src_dir"
+
+    python -m installer --destdir="$pkgdir" dist/*.whl
+
+    install -d "$pkgdir/usr/share/applications"
+    sed -e 's|^Exec=.*|Exec=/usr/bin/focus-guard-gui|' \
+        -e 's|^Icon=.*|Icon=focus-guard|' \
+        "$src_dir/focus-guard.desktop" \
+        > "$pkgdir/usr/share/applications/focus-guard.desktop"
+    chmod 644 "$pkgdir/usr/share/applications/focus-guard.desktop"
+    install -Dm644 "$src_dir/assets/focus-guard.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/focus-guard.svg"
+    install -Dm644 "$src_dir/LICENSE" \
+        "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "$src_dir/README.md" \
+        "$pkgdir/usr/share/doc/${pkgname}/README.md"
+    if [[ -f "$src_dir/CHANGELOG.md" ]]; then
+        install -Dm644 "$src_dir/CHANGELOG.md" \
+            "$pkgdir/usr/share/doc/${pkgname}/CHANGELOG.md"
+    fi
+}

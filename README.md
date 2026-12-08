@@ -33,6 +33,25 @@ sudo apt install x11-utils wmctrl libnotify-bin pulseaudio-utils \
 
 Focus Guard uses zero third-party Python dependencies (`dependencies = []` in `pyproject.toml`), relying on Python 3.12+ stdlib and system `python3-gi`.
 
+### Easy Install
+
+- **Debian / Ubuntu / Mint (`.deb`)**: download the `.deb` package from [GitHub Releases](https://github.com/omar-m-h18/focus-guard/releases) and install it:
+  ```bash
+  sudo apt install ./focus-guard_<ver>_all.deb
+  ```
+- **Arch / CachyOS**: build and install with `makepkg`, or install dependencies and run `./install.sh`:
+  ```bash
+  cd packaging/arch && makepkg -si
+  ```
+  ```bash
+  sudo pacman -S --needed python python-gobject gtk3 libnotify xorg-xprop xorg-xwininfo wmctrl libpulse sound-theme-freedesktop zenity libxss procps-ng
+  ./install.sh
+  ```
+- **Universal Linux**: install the system dependencies for your distro, then run:
+  ```bash
+  ./install.sh
+  ```
+
 ### Desktop Launcher (`.desktop`)
 
 ```bash

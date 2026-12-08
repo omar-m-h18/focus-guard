@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from . import signals, state, summary
+from . import __version__, signals, state, summary
 from .matcher import RuleStore, Task
 from .monitor import Monitor
 from .notifier import bell, notify
@@ -426,6 +426,11 @@ def main(argv=None):
             "  focus-guard rules list"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"focus-guard {__version__}",
     )
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND", help="Available commands")
 

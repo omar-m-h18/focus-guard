@@ -519,6 +519,12 @@ class TestHelp(unittest.TestCase):
         self.assertIn("--sound", gui_help)
         self.assertIn("--no-notify", gui_help)
 
+    def test_cli_version_flag(self):
+        from focus_guard import __version__
+
+        version_out = self._capture_help(cli.main, ["--version"]).strip()
+        self.assertEqual(version_out, f"focus-guard {__version__}")
+
 
 class TestStart(_CliTempStateMixin, unittest.TestCase):
     def _run_start(
