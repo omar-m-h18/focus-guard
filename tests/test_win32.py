@@ -1,0 +1,301 @@
+"""Unit tests for focus_guard.backends.win32 (portable across Linux and Windows)."""
+
+import os
+import sys
+import types
+import unittest
+from unittest import mock
+
+from focus_guard.backends import win32
+
+
+class TestDefaultStateDir(unittest.TestCase):
+    def test_uses_localappdata_when_set(self):
+        local_app_data = os.path.join("C:", "Users", "omar", "AppData", "Local")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": local_app_data}, clear=True):
+            self.assertEqual(
+                win32.default_state_dir(),
+                os.path.join(local_app_data, "focus-guard"),
+            )
+
+    def test_falls_back_to_home_appdata_local(self):
+        home_dir = os.path.join("/tmp", "fakehome")
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("focus_guard.backends.win32.os.path.expanduser", return_value=home_dir),
+        ):
+            self.assertEqual(
+                win32.default_state_dir(),
+                os.path.join(home_dir, "AppData", "Local", "focus-guard"),
+            )
+
+
+class TestLocks(unittest.TestCase):
+    def test_acquire_lock_uses_per_path_mutex_name_and_releases(self):
+        kernel32 = mock.MagicMock()
+        kernel32.CreateMutexW.side_effect = [101, 102]
+
+        with (
+            mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True) as windll,
+            mock.patch.object(win32.ctypes, "get_last_error", return_value=0, create=True),
+        ):
+            h1 = win32.acquire_lock("/tmp/state-a/focus-guard.lock")
+            h2 = win32.acquire_lock("/tmp/state-b/focus-guard.lock")
+            win32.release_lock(h1)
+            win32.release_lock(None)
+
+        self.assertEqual(h1, 101)
+        self.assertEqual(h2, 102)
+        windll.assert_any_call("kernel32", use_last_error=True)
+
+        name1 = kernel32.CreateMutexW.call_args_list[0].args[2]
+        name2 = kernel32.CreateMutexW.call_args_list[1].args[2]
+        self.assertRegex(name1, r"^Local\\focus-guard-[0-9a-f]{16}$")
+        self.assertRegex(name2, r"^Local\\focus-guard-[0-9a-f]{16}$")
+        self.assertNotEqual(name1, name2)
+
+        kernel32.CloseHandle.assert_called_once_with(101)
+
+    def test_acquire_lock_already_exists_closes_handle_and_returns_none(self):
+        kernel32 = mock.MagicMock()
+        kernel32.CreateMutexW.return_value = 555
+
+        with (
+            mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True),
+            mock.patch.object(win32.ctypes, "get_last_error", return_value=183, create=True),
+        ):
+            handle = win32.acquire_lock("/tmp/focus-guard.lock")
+
+        self.assertIsNone(handle)
+        kernel32.CloseHandle.assert_called_once_with(555)
+
+    def test_acquire_lock_null_handle_or_error_returns_none(self):
+        kernel32 = mock.MagicMock()
+        kernel32.CreateMutexW.return_value = 0
+
+        with mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True):
+            self.assertIsNone(win32.acquire_lock("/tmp/focus-guard.lock"))
+        kernel32.CloseHandle.assert_not_called()
+
+        with mock.patch.object(win32.ctypes, "WinDLL", side_effect=OSError("no dll"), create=True):
+            self.assertIsNone(win32.acquire_lock("/tmp/focus-guard.lock"))
+
+
+class TestIsPidAlive(unittest.TestCase):
+    def test_invalid_pids_return_false_without_winapi(self):
+        with mock.patch.object(win32.ctypes, "WinDLL", create=True) as windll:
+            for bad in (None, 0, -5, True, False, "123"):
+                with self.subTest(pid=bad):
+                    self.assertFalse(win32.is_pid_alive(bad))
+        windll.assert_not_called()
+
+    def test_still_active_259_returns_true(self):
+        kernel32 = mock.MagicMock()
+        kernel32.OpenProcess.return_value = 77
+
+        def fake_exit_code(_handle, byref_code):
+            byref_code._obj.value = 259
+            return 1
+
+        kernel32.GetExitCodeProcess.side_effect = fake_exit_code
+
+        with mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True):
+            self.assertTrue(win32.is_pid_alive(1234))
+
+        kernel32.OpenProcess.assert_called_once_with(
+            win32._PROCESS_QUERY_LIMITED_INFORMATION, False, 1234
+        )
+        kernel32.CloseHandle.assert_called_once_with(77)
+
+    def test_dead_exit_code_and_failed_query_return_false(self):
+        kernel32 = mock.MagicMock()
+        kernel32.OpenProcess.return_value = 88
+
+        def fake_exit_code_zero(_handle, byref_code):
+            byref_code._obj.value = 0
+            return 1
+
+        kernel32.GetExitCodeProcess.side_effect = fake_exit_code_zero
+        with mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True):
+            self.assertFalse(win32.is_pid_alive(1234))
+        kernel32.CloseHandle.assert_called_once_with(88)
+
+        kernel32.reset_mock()
+        kernel32.OpenProcess.return_value = 89
+        kernel32.GetExitCodeProcess.side_effect = None
+        kernel32.GetExitCodeProcess.return_value = 0
+        with mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True):
+            self.assertFalse(win32.is_pid_alive(1234))
+        kernel32.CloseHandle.assert_called_once_with(89)
+
+    def test_open_process_access_denied_5_returns_true_other_error_false(self):
+        kernel32 = mock.MagicMock()
+        kernel32.OpenProcess.return_value = 0
+
+        with (
+            mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True),
+            mock.patch.object(win32.ctypes, "get_last_error", return_value=5, create=True),
+        ):
+            self.assertTrue(win32.is_pid_alive(4321))
+
+        with (
+            mock.patch.object(win32.ctypes, "WinDLL", return_value=kernel32, create=True),
+            mock.patch.object(win32.ctypes, "get_last_error", return_value=87, create=True),
+        ):
+            self.assertFalse(win32.is_pid_alive(4321))
+
+
+class TestIdleMs(unittest.TestCase):
+    def _mock_dlls(self, dw_time, tick_count, ok=1):
+        user32 = mock.MagicMock()
+        kernel32 = mock.MagicMock()
+
+        def fake_last_input(byref_lii):
+            byref_lii._obj.dwTime = dw_time
+            return ok
+
+        user32.GetLastInputInfo.side_effect = fake_last_input
+        kernel32.GetTickCount.return_value = tick_count
+
+        def fake_windll(name, use_last_error=False):
+            return user32 if name == "user32" else kernel32
+
+        return fake_windll
+
+    def test_idle_ms_normal_and_32bit_wraparound(self):
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", side_effect=self._mock_dlls(1000, 2500), create=True
+        ):
+            self.assertEqual(win32.idle_ms(), 1500)
+
+        with mock.patch.object(
+            win32.ctypes,
+            "WinDLL",
+            side_effect=self._mock_dlls(0xFFFFFFF0, 0x00000010),
+            create=True,
+        ):
+            self.assertEqual(win32.idle_ms(), 32)
+
+    def test_idle_ms_failure_returns_none(self):
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", side_effect=self._mock_dlls(0, 0, ok=0), create=True
+        ):
+            self.assertIsNone(win32.idle_ms())
+
+        with mock.patch.object(win32.ctypes, "WinDLL", side_effect=OSError("fail"), create=True):
+            self.assertIsNone(win32.idle_ms())
+
+
+class TestNotificationsAndBell(unittest.TestCase):
+    def test_bell_success_and_missing_winsound_fallback(self):
+        fake_winsound = types.SimpleNamespace(
+            MB_ICONEXCLAMATION=0x30,
+            MessageBeep=mock.MagicMock(),
+        )
+        with mock.patch.dict(sys.modules, {"winsound": fake_winsound}):
+            self.assertTrue(win32.bell())
+        fake_winsound.MessageBeep.assert_called_once_with(0x30)
+
+        with mock.patch.dict(sys.modules, {"winsound": None}):
+            self.assertFalse(win32.bell())
+
+        bad_winsound = types.SimpleNamespace(
+            MB_ICONEXCLAMATION=0x30,
+            MessageBeep=mock.MagicMock(side_effect=RuntimeError("audio error")),
+        )
+        with mock.patch.dict(sys.modules, {"winsound": bad_winsound}):
+            self.assertFalse(win32.bell())
+
+    def test_notify_actionable_fallback_when_windows_toasts_absent(self):
+        with mock.patch.dict(sys.modules, {"windows_toasts": None}):
+            self.assertFalse(win32.notify_actionable("Focus Guard", "Stay focused"))
+            self.assertFalse(win32.notify("Focus Guard", "Stay focused"))
+
+    def test_notify_actionable_with_mocked_windows_toasts(self):
+        shown_toasts = []
+
+        class FakeToastButton:
+            def __init__(self, content, arguments=None):
+                self.content = content
+                self.arguments = arguments
+
+        class FakeToast:
+            def __init__(self):
+                self.text_fields = []
+                self.actions = []
+                self.on_activated = None
+
+            def AddAction(self, button):
+                self.actions.append(button)
+
+        class FakeToaster:
+            def __init__(self, app_id):
+                self.app_id = app_id
+
+            def show_toast(self, toast):
+                shown_toasts.append((self.app_id, toast))
+
+        fake_mod = types.SimpleNamespace(
+            InteractableWindowsToaster=FakeToaster,
+            Toast=FakeToast,
+            ToastButton=FakeToastButton,
+        )
+        trusted = mock.MagicMock()
+        snoozed = mock.MagicMock()
+
+        with mock.patch.dict(sys.modules, {"windows_toasts": fake_mod}):
+            ok = win32.notify_actionable(
+                "Focus Guard",
+                "Off task on YouTube",
+                on_trust=trusted,
+                on_snooze=snoozed,
+                urgency="critical",
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(len(shown_toasts), 1)
+        app_id, toast = shown_toasts[0]
+        self.assertEqual(app_id, "focus-guard")
+        self.assertEqual(toast.text_fields, ["Focus Guard", "Off task on YouTube"])
+        self.assertEqual([a.arguments for a in toast.actions], ["trust", "snooze"])
+
+        toast.on_activated(types.SimpleNamespace(arguments="trust"))
+        toast.on_activated(types.SimpleNamespace(arguments="snooze"))
+        trusted.assert_called_once_with()
+        snoozed.assert_called_once_with()
+
+
+class TestCollectAndWindowHelpers(unittest.TestCase):
+    def test_has_active_window_handles_hex_int_and_empty(self):
+        self.assertFalse(win32.has_active_window(None))
+        self.assertFalse(win32.has_active_window({"win_id": "0x0"}))
+        self.assertFalse(win32.has_active_window({"win_id": 0}))
+        self.assertFalse(win32.has_active_window({"win_id": True}))
+        self.assertTrue(win32.has_active_window({"win_id": "0x1234"}))
+        self.assertTrue(win32.has_active_window({"win_id": 42}))
+
+    def test_collect_extracts_url_and_handles_errors(self):
+        with (
+            mock.patch(
+                "focus_guard.backends.win32.active_window",
+                return_value=(
+                    "0x1a",
+                    {"title": "Docs https://docs.python.org/3/", "cls": "Chrome_WidgetWin_1", "pid": 42, "proc": "msedge.exe"},
+                ),
+            ),
+            mock.patch("focus_guard.backends.win32.idle_ms", return_value=250),
+        ):
+            sample = win32.collect()
+
+        self.assertEqual(sample["win_id"], "0x1a")
+        self.assertEqual(sample["proc"], "msedge.exe")
+        self.assertEqual(sample["url"], "https://docs.python.org/3/")
+        self.assertEqual(sample["idle_ms"], 250)
+
+        with mock.patch("focus_guard.backends.win32.active_window", side_effect=RuntimeError("boom")):
+            err_sample = win32.collect()
+        self.assertIsNone(err_sample["win_id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

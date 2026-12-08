@@ -5,6 +5,8 @@ import os
 import re
 import tempfile
 
+from .state import DEFAULT_STATE_DIR
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SEP_RE = re.compile(r"[-_.]+")
 
@@ -16,17 +18,19 @@ STOPWORDS = frozenset({
 _TERMINAL_APPS = (
     "xfce4-terminal", "gnome-terminal", "konsole", "alacritty", "kitty",
     "xterm", "tilix", "urxvt", "terminator", "wezterm", "st",
+    "windowsterminal", "wt", "powershell", "pwsh", "cmd",
 )
 _EDITOR_APPS = (
     "code", "vscodium", "vim", "nvim", "emacs", "sublime_text", "gedit",
-    "kate", "nano",
+    "kate", "nano", "notepad", "notepad++",
 )
 _BROWSER_APPS = (
     "firefox", "chromium", "google-chrome", "brave", "brave-browser",
+    "msedge",
 )
 _DOCS_APPS = (
     "libreoffice", "soffice.bin", "obsidian", "gedit", "mousepad",
-    "notion", "typora",
+    "notion", "typora", "winword", "notepad", "notepad++",
 )
 _READER_APPS = ("evince", "okular", "zathura", "calibre", "mupdf")
 _READING_APPS = _READER_APPS + ("obsidian",) + _BROWSER_APPS
@@ -87,7 +91,7 @@ class Task:
 class RuleStore:
     """Persistent JSON store for user-defined app and keyword rules."""
 
-    DEFAULT_PATH = os.path.expanduser("~/.local/state/focus-guard/rules.json")
+    DEFAULT_PATH = os.path.join(DEFAULT_STATE_DIR, "rules.json")
     RULE_KINDS = (
         "trusted_apps",
         "flagged_apps",
@@ -217,10 +221,13 @@ class Evaluator:
 
     @staticmethod
     def _normalize_app(name):
-        """Normalize app/process names by folding case and separators (-, _, .)."""
+        """Normalize app/process names by folding case, stripping .exe, and normalizing separators."""
         if not isinstance(name, str) or not name:
             return ""
-        return _SEP_RE.sub(" ", name.strip().lower()).strip()
+        norm = name.strip().lower()
+        if norm.endswith(".exe"):
+            norm = norm[:-4]
+        return _SEP_RE.sub(" ", norm).strip()
 
     @classmethod
     def _app_matches(cls, rule_app, app_names):

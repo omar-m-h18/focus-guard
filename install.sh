@@ -85,7 +85,10 @@ mkdir -p "$SHARE_DIR/focus_guard" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 # Install Python package cleanly without __pycache__
 rm -rf "$SHARE_DIR/focus_guard"
 mkdir -p "$SHARE_DIR/focus_guard"
-find "$REPO_ROOT/focus_guard" -maxdepth 1 -type f -name '*.py' -exec cp -t "$SHARE_DIR/focus_guard" {} +
+(
+    cd "$REPO_ROOT/focus_guard"
+    find . -type d -name '__pycache__' -prune -o -type f -name '*.py' -exec cp --parents -t "$SHARE_DIR/focus_guard" {} +
+)
 
 # Install CLI and GUI launchers
 cat > "$BIN_DIR/focus-guard" <<EOF

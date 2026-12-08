@@ -6,13 +6,19 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import types
 import unittest
 from unittest import mock
 
-from focus_guard import cli, gui
+from focus_guard import cli
+
+if sys.platform == "win32":
+    gui = None
+else:
+    from focus_guard import gui
 
 
 class _CliTempStateMixin:
@@ -181,6 +187,7 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("unreadable or invalid", err.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_status_running_pid_liveness_and_stopped_states(self):
         cli._ensure_dirs()
         base = {
@@ -334,6 +341,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("positive integer", err.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_missing_tail(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -348,6 +356,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("tail not found", err.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_handles_keyboard_interrupt_cleanly(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -369,6 +378,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
         proc.kill.assert_not_called()
         self.assertEqual(proc.wait.call_count, 2)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_keyboard_interrupt_kills_on_timeout(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -408,6 +418,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
                 self.assertIn('{"a": "ok"}', text)
                 self.assertIn("\ufffd", text)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_with_tail_and_lines(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -430,6 +441,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
                 self.assertEqual(rc, 0)
                 popen_mock.assert_called_once_with(expected_cmd)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_popen_oserror_returns_1(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -446,6 +458,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("failed to run tail", err.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_cmd_log_follow_normalizes_negative_signal_exit_code(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -461,6 +474,34 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
                 ):
                     rc = cli.main(["log", "--follow"])
                 self.assertEqual(rc, expected_rc)
+
+    def test_follow_log_initial_tail_append_truncation_and_interrupt(self):
+        cli._ensure_dirs()
+        with open(self.log_file, "w", encoding="utf-8") as f:
+            f.write("line-1\nline-2\nline-3\n")
+
+        calls = {"n": 0}
+
+        def fake_sleep(_interval):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with open(self.log_file, "a", encoding="utf-8") as f:
+                    f.write("line-4\n")
+            elif calls["n"] == 2:
+                with open(self.log_file, "w", encoding="utf-8") as f:
+                    f.write("reset-1\n")
+            else:
+                raise KeyboardInterrupt
+
+        out = io.StringIO()
+        with (
+            mock.patch("focus_guard.cli.time.sleep", side_effect=fake_sleep),
+            contextlib.redirect_stdout(out),
+        ):
+            rc = cli._follow_log(self.log_file, lines=2, poll_interval=0)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "line-2\nline-3\nline-4\nreset-1\n")
 
 
 class TestHelp(unittest.TestCase):
@@ -511,6 +552,7 @@ class TestHelp(unittest.TestCase):
         self.assertIn("flag-keyword", rules_help)
         self.assertIn("remove", rules_help)
 
+    @unittest.skipIf(sys.platform == "win32", "GTK3 GUI is Linux-only")
     def test_gui_help_contains_descriptions(self):
         gui_help = " ".join(self._capture_help(gui.main, ["--help"]).split())
         self.assertIn("GTK3 desktop task-drift monitor", gui_help)

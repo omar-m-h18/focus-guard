@@ -491,6 +491,31 @@ class TestEvaluator(unittest.TestCase):
         self.assertTrue(res["on_task"])
         self.assertEqual(res["matched_by"], "goal_match")
 
+    def test_normalize_app_strips_exe_suffix(self):
+        self.assertEqual(Evaluator._normalize_app("WindowsTerminal.EXE"), "windowsterminal")
+        self.assertEqual(Evaluator._normalize_app("msedge.exe"), "msedge")
+        self.assertEqual(Evaluator._normalize_app("WINWORD.exe"), "winword")
+        self.assertEqual(Evaluator._normalize_app("  Code.Exe  "), "code")
+        self.assertTrue(Evaluator._app_matches("code", ["Code.exe"]))
+
+    def test_windows_app_aliases_match_goal_intent(self):
+        self.assertIn("windowsterminal", APP_ALIASES["terminal"])
+        self.assertIn("wt", APP_ALIASES["terminal"])
+        self.assertIn("msedge", APP_ALIASES["browser"])
+        self.assertIn("winword", APP_ALIASES["docs"])
+
+        cases = [
+            ("terminal", {"proc": "WindowsTerminal.exe", "title": "PowerShell"}),
+            ("terminal", {"proc": "wt.exe", "title": "Command Prompt"}),
+            ("browser", {"proc": "msedge.exe", "title": "Reference Manual"}),
+            ("docs", {"proc": "WINWORD.EXE", "title": "Quarterly Report"}),
+        ]
+        for goal, sample in cases:
+            with self.subTest(goal=goal, proc=sample["proc"]):
+                res = self.ev.evaluate(Task(goal), sample)
+                self.assertTrue(res["on_task"])
+                self.assertEqual(res["matched_by"], "goal_match")
+
 
 if __name__ == "__main__":
     unittest.main()

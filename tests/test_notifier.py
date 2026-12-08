@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from focus_guard import notifier
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestNotify(unittest.TestCase):
     def test_notify_success_uses_list_args(self):
         cp = MagicMock(returncode=0)
@@ -87,6 +88,7 @@ class TestNotify(unittest.TestCase):
             self.assertFalse(notifier.notify("Title", "Body"))
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestBell(unittest.TestCase):
     @staticmethod
     def _which_map(available):
@@ -218,6 +220,7 @@ class TestBell(unittest.TestCase):
             self.assertFalse(notifier.bell())
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestNotifyActionable(unittest.TestCase):
     def setUp(self):
         notifier._ACTIVE_NOTIFICATIONS.clear()

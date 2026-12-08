@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 
+from .backends import backend
+
 _URL_RE = re.compile(r"https?://\S+")
 _QUOTED_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
@@ -108,6 +110,8 @@ def _run(cmd):
 
 def active_window():
     """Return (win_id, props) where props maps property name -> raw value."""
+    if sys.platform == "win32":
+        return backend.active_window()
     out = _run(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
     m = re.search(r"window id # (0x[0-9a-fA-F]+)", out)
     if not m:
@@ -151,6 +155,8 @@ def _quoted(value):
 
 def proc_info(pid):
     """Return (comm, cwd) for a pid, or (None, None) when unreadable."""
+    if sys.platform == "win32":
+        return backend.proc_info(pid)
     if not pid:
         return None, None
     try:
@@ -177,6 +183,8 @@ def proc_info(pid):
 
 def idle_ms():
     """Milliseconds since last user input, via libXss. None if unavailable."""
+    if sys.platform == "win32":
+        return backend.idle_ms()
     if not _init_x():
         return None
     info = _Info()
@@ -193,6 +201,8 @@ def idle_ms():
 
 def collect():
     """Collect one sample of signals. Never raises."""
+    if sys.platform == "win32":
+        return backend.collect()
     sample = {
         "win_id": None,
         "title": None,

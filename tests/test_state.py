@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -183,11 +184,40 @@ class TestStatePersistence(unittest.TestCase):
         state.release_lock(lock3)
         state.release_lock(None)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
     def test_acquire_lock_oserror_returns_none(self):
         with mock.patch("focus_guard.state.os.makedirs", side_effect=PermissionError("ro")):
             self.assertIsNone(state.acquire_lock(self.lock_file))
         with mock.patch("builtins.open", side_effect=OSError("cannot open")):
             self.assertIsNone(state.acquire_lock(self.lock_file))
+
+    def test_replace_with_retry_retries_on_transient_permission_error(self):
+        with (
+            mock.patch(
+                "focus_guard.state.os.replace",
+                side_effect=[PermissionError("locked1"), PermissionError("locked2"), None],
+            ) as replace_mock,
+            mock.patch("focus_guard.state.time.sleep") as sleep_mock,
+        ):
+            state._replace_with_retry("src.tmp", "dst.json", retries=5, delay=0.01)
+
+        self.assertEqual(replace_mock.call_count, 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+        sleep_mock.assert_called_with(0.01)
+
+    def test_replace_with_retry_raises_after_exhausting_retries(self):
+        with (
+            mock.patch(
+                "focus_guard.state.os.replace",
+                side_effect=PermissionError("still locked"),
+            ) as replace_mock,
+            mock.patch("focus_guard.state.time.sleep") as sleep_mock,
+        ):
+            with self.assertRaises(PermissionError):
+                state._replace_with_retry("src.tmp", "dst.json", retries=3, delay=0.01)
+
+        self.assertEqual(replace_mock.call_count, 3)
+        self.assertEqual(sleep_mock.call_count, 2)
 
 
 if __name__ == "__main__":

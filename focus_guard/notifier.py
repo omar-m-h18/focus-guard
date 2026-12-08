@@ -3,7 +3,10 @@
 import os
 import shutil
 import subprocess
+import sys
 import threading
+
+from .backends import backend
 
 _BELL = "/usr/share/sounds/freedesktop/stereo/bell.oga"
 _BELL_FALLBACK = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
@@ -24,6 +27,8 @@ def _run(cmd):
 
 def notify(title, message, urgency="normal"):
     """Send a desktop notification; return True on success."""
+    if sys.platform == "win32":
+        return backend.notify(title, message, urgency=urgency)
     if not shutil.which("notify-send"):
         return False
     level = urgency if urgency in _VALID_URGENCIES else "normal"
@@ -38,6 +43,10 @@ def _on_notification_closed(notif, *_args):
 
 def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="normal"):
     """Send a desktop notification with optional Trust/Snooze actions; fallback to notify()."""
+    if sys.platform == "win32":
+        return backend.notify_actionable(
+            title, message, on_trust=on_trust, on_snooze=on_snooze, urgency=urgency
+        )
     level = urgency if urgency in _VALID_URGENCIES else "normal"
     n = None
     try:
@@ -80,6 +89,8 @@ def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="no
 
 def bell():
     """Play the system bell with player/sound fallbacks; return True on success."""
+    if sys.platform == "win32":
+        return backend.bell()
     sound = next((path for path in (_BELL, _BELL_FALLBACK) if os.path.exists(path)), None)
     if sound is not None:
         for player in _AUDIO_PLAYERS:

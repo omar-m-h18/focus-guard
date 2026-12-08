@@ -1,12 +1,18 @@
 """Shared state, lock, and JSONL log persistence for focus-guard."""
 
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
+import sys
 import tempfile
 import time
 
-DEFAULT_STATE_DIR = os.path.expanduser("~/.local/state/focus-guard")
+from .backends import backend
+
+DEFAULT_STATE_DIR = backend.default_state_dir()
 DEFAULT_STATE_FILE = os.path.join(DEFAULT_STATE_DIR, "state.json")
 DEFAULT_LOG_FILE = os.path.join(DEFAULT_STATE_DIR, "log.jsonl")
 DEFAULT_LOCK_FILE = os.path.join(DEFAULT_STATE_DIR, "focus-guard.lock")
@@ -16,6 +22,19 @@ DEFAULT_MAX_LOG_BYTES = 1_048_576  # 1 MB
 def ensure_dirs(state_dir=None):
     """Create the state directory if it does not already exist."""
     os.makedirs(state_dir or DEFAULT_STATE_DIR, exist_ok=True)
+
+
+def _replace_with_retry(src, dst, retries=5, delay=0.015):
+    """Replace *dst* with *src*, retrying on ``PermissionError``."""
+    attempts = max(1, retries)
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 def _atomic_write_json(path, data):
@@ -28,7 +47,7 @@ def _atomic_write_json(path, data):
             json.dump(data, f)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -44,6 +63,8 @@ def acquire_lock(lock_path=None):
     an ``OSError`` occurs.
     """
     path = lock_path or DEFAULT_LOCK_FILE
+    if sys.platform == "win32":
+        return backend.acquire_lock(path)
     parent = os.path.dirname(os.path.abspath(path))
     f = None
     try:
@@ -66,6 +87,9 @@ def acquire_lock(lock_path=None):
 
 def release_lock(lock_fd):
     """Release and close *lock_fd* safely, ignoring ``OSError``."""
+    if sys.platform == "win32":
+        backend.release_lock(lock_fd)
+        return
     if lock_fd is None:
         return
     try:
@@ -142,7 +166,7 @@ def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES, tas
         and os.path.exists(path)
         and os.path.getsize(path) >= max_bytes
     ):
-        os.replace(path, f"{path}.1")
+        _replace_with_retry(path, f"{path}.1")
     rec = {
         "ts": time.time(),
         "title": sample.get("title"),

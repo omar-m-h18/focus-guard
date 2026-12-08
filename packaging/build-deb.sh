@@ -40,7 +40,10 @@ mkdir -p \
     "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps"
 
 # Copy Python package sources only (exclude __pycache__ / bytecode)
-find "$REPO_ROOT/focus_guard" -maxdepth 1 -type f -name '*.py' -exec cp -t "$STAGE_DIR/usr/lib/python3/dist-packages/focus_guard" {} +
+(
+    cd "$REPO_ROOT/focus_guard"
+    find . -type d -name '__pycache__' -prune -o -type f -name '*.py' -exec cp --parents -t "$STAGE_DIR/usr/lib/python3/dist-packages/focus_guard" {} +
+)
 
 # Install /usr/bin entrypoints
 cat > "$STAGE_DIR/usr/bin/focus-guard" <<'EOF'
@@ -65,7 +68,7 @@ cp "$REPO_ROOT/assets/focus-guard.svg" "$STAGE_DIR/usr/share/icons/hicolor/scala
 
 # Set standard file permissions
 find "$STAGE_DIR/usr" -type d -exec chmod 0755 {} +
-chmod 0644 "$STAGE_DIR/usr/lib/python3/dist-packages/focus_guard/"*.py
+find "$STAGE_DIR/usr/lib/python3/dist-packages/focus_guard" -type f -name '*.py' -exec chmod 0644 {} +
 chmod 0644 "$STAGE_DIR/usr/share/applications/focus-guard.desktop"
 chmod 0644 "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/focus-guard.svg"
 

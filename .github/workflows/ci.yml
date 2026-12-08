@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-notify-0.7 x11-utils libxss1
 
       - name: Syntax check (py_compile)
-        run: python3 -m py_compile focus_guard/*.py
+        run: python3 -m py_compile focus_guard/*.py focus_guard/backends/*.py
 
       - name: Verify architecture constraints
         run: ./scripts/check_constraints.sh
@@ -29,3 +29,22 @@ jobs:
         env:
           DISPLAY: ""
         run: python3 -m unittest discover -s tests -v
+
+  test-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check (py_compile)
+        shell: bash
+        run: python -m py_compile focus_guard/*.py focus_guard/backends/*.py
+
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v

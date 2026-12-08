@@ -10,12 +10,16 @@ import io
 import json
 import os
 import queue
+import sys
 import tempfile
 import threading
 import time
 import types
 import unittest
 from unittest import mock
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("GTK3 GUI tests are Linux-only")
 
 from focus_guard import gui
 from focus_guard.matcher import RuleStore

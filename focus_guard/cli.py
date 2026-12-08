@@ -1,6 +1,7 @@
 """focus-guard CLI: start / status / log / summary / rules."""
 
 import argparse
+import codecs
 import collections
 import json
 import math
@@ -13,6 +14,7 @@ import tempfile
 import time
 
 from . import __version__, signals, state, summary
+from .backends import backend
 from .matcher import RuleStore, Task
 from .monitor import Monitor
 from .notifier import bell, notify
@@ -85,6 +87,7 @@ def cmd_start(args):
     mon = None
     prev_sigint = None
     prev_sigterm = None
+    prev_sigbreak = None
     try:
         mon = Monitor(
             args.task,
@@ -94,6 +97,8 @@ def cmd_start(args):
         )
         prev_sigint = signal.signal(signal.SIGINT, _stop)
         prev_sigterm = signal.signal(signal.SIGTERM, _stop)
+        if hasattr(signal, "SIGBREAK"):
+            prev_sigbreak = signal.signal(signal.SIGBREAK, _stop)
 
         pause_kind = None
         print(
@@ -160,6 +165,8 @@ def cmd_start(args):
             _nap(stopped, interval)
     finally:
         try:
+            if prev_sigbreak is not None and hasattr(signal, "SIGBREAK"):
+                signal.signal(signal.SIGBREAK, prev_sigbreak)
             if prev_sigterm is not None:
                 signal.signal(signal.SIGTERM, prev_sigterm)
             if prev_sigint is not None:
@@ -175,6 +182,8 @@ def _is_pid_alive(pid):
     """Return True if *pid* refers to a live OS process."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    if sys.platform == "win32":
+        return backend.is_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -257,6 +266,61 @@ def cmd_status(args):
     return 0
 
 
+def _follow_log(path, lines=None, poll_interval=0.25):
+    """Follow *path* in Python, handling truncation/rotation until KeyboardInterrupt."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            file_id = (st.st_dev, st.st_ino) if st.st_ino else None
+            if lines:
+                tail_bytes = collections.deque(f, maxlen=lines)
+                if tail_bytes:
+                    text = "".join(chunk.decode("utf-8", errors="replace") for chunk in tail_bytes)
+                    print(text, end="", flush=True)
+            else:
+                f.seek(0, os.SEEK_END)
+            pos = f.tell()
+    except OSError as exc:
+        print(f"focus-guard: cannot read log file {path}: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        while True:
+            time.sleep(poll_interval)
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+
+            cur_id = (st.st_dev, st.st_ino) if st.st_ino else None
+            rotated = file_id is not None and cur_id is not None and cur_id != file_id
+            if rotated or st.st_size < pos:
+                pos = 0
+                file_id = cur_id
+                decoder.reset()
+
+            if st.st_size > pos:
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(pos)
+                        chunk = f.read()
+                        pos = f.tell()
+                except OSError:
+                    continue
+                if chunk:
+                    text = decoder.decode(chunk)
+                    if text:
+                        print(text, end="", flush=True)
+    except KeyboardInterrupt:
+        tail_text = decoder.decode(b"", final=True)
+        if tail_text:
+            print(tail_text, end="", flush=True)
+        return 0
+
+
 def cmd_log(args):
     import subprocess as sp
 
@@ -279,6 +343,8 @@ def cmd_log(args):
         print(f"focus-guard: not a file: {path}", file=sys.stderr)
         return 1
     if args.follow:
+        if sys.platform == "win32":
+            return _follow_log(path, lines=lines if (args.tail or lines_specified) else None)
         if not shutil.which("tail"):
             print("focus-guard: tail not found", file=sys.stderr)
             return 1

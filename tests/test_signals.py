@@ -1,5 +1,6 @@
 """Unit tests for focus_guard.signals."""
 
+import sys
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -34,6 +35,7 @@ class TestQuoted(unittest.TestCase):
         self.assertIsNone(signals._quoted(None))
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestProcInfo(unittest.TestCase):
     def test_empty_or_none_pid(self):
         self.assertEqual(signals.proc_info(None), (None, None))
@@ -99,6 +101,7 @@ class TestProcInfo(unittest.TestCase):
             self.assertEqual(signals.proc_info(5555), ("gnome-terminal-", "/home/omar"))
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestActiveWindow(unittest.TestCase):
     def test_no_window_id_in_output(self):
         with patch("focus_guard.signals._run", return_value="") as m_run:
@@ -135,6 +138,7 @@ class TestActiveWindow(unittest.TestCase):
         self.assertEqual(m_run.call_count, 2)
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestIdleMs(unittest.TestCase):
     def test_init_x_failure_returns_none(self):
         with patch("focus_guard.signals._init_x", return_value=False):
@@ -216,6 +220,7 @@ class TestIdleMs(unittest.TestCase):
             self.assertIsNone(signals._dpy)
 
 
+@unittest.skipIf(sys.platform == "win32", "Linux/X11-only")
 class TestCollect(unittest.TestCase):
     def test_collect_extracts_url_wm_class_and_proc_info(self):
         props = {
