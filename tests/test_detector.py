@@ -185,6 +185,56 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["phase"], "grace")
         self.assertEqual(info["grace_sec"], 12.0)
 
+    def test_repeat_alerts_escalate_urgency_and_reset_on_recovery(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=10.0)
+        det.update(0, False, reason="browser")
+
+        # First alert at t=5000 -> alert_count=1, urgency="normal"
+        info = det.update(5000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+        # Before repeat_sec (10s) -> no alert, urgency remains "normal"
+        info = det.update(14000, False, reason="browser")
+        self.assertFalse(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+        # At t=15000 (10s since first alert) -> repeat alert, urgency="critical"
+        info = det.update(15000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 2)
+        self.assertEqual(info["urgency"], "critical")
+
+        # At t=25000 (10s since second alert) -> third alert, urgency="critical"
+        info = det.update(25000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 3)
+        self.assertEqual(info["urgency"], "critical")
+
+        # Recover to on_task -> resets _alert_count and urgency
+        det.update(26000, True, reason="editor")
+        info = det.update(27000, True, reason="editor")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["alert_count"], 0)
+        self.assertEqual(info["urgency"], "normal")
+
+    def test_repeat_sec_zero_disables_repeats(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=0)
+        det.update(0, False, reason="browser")
+
+        info = det.update(5000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+        for t in (10000, 60000, 300000):
+            info = det.update(t, False, reason="browser")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 1)
+            self.assertEqual(info["urgency"], "normal")
+
 
 if __name__ == "__main__":
     unittest.main()

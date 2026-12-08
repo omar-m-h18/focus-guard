@@ -51,6 +51,44 @@ class TestProcInfo(unittest.TestCase):
              patch("focus_guard.signals.os.readlink", side_effect=PermissionError("denied")):
             self.assertEqual(signals.proc_info(1111), ("bash", None))
 
+    def test_cmdline_recovers_truncated_comm(self):
+        def fake_open(path, mode="r"):
+            if path == "/proc/3333/comm":
+                return mock_open(read_data="gnome-terminal-\n")()
+            if path == "/proc/3333/cmdline":
+                return mock_open(read_data=b"/usr/libexec/gnome-terminal-server\x00--app-id\x00")()
+            raise FileNotFoundError(path)
+
+        with patch("builtins.open", side_effect=fake_open), \
+             patch("focus_guard.signals.os.readlink", return_value="/home/omar"):
+            comm, cwd = signals.proc_info(3333)
+
+        self.assertEqual(comm, "gnome-terminal-server")
+        self.assertEqual(cwd, "/home/omar")
+
+    def test_cmdline_unreadable_or_empty_falls_back_to_comm(self):
+        def fake_open_unreadable(path, mode="r"):
+            if path == "/proc/4444/comm":
+                return mock_open(read_data="gnome-terminal-\n")()
+            if path == "/proc/4444/cmdline":
+                raise OSError("unreadable")
+            raise FileNotFoundError(path)
+
+        with patch("builtins.open", side_effect=fake_open_unreadable), \
+             patch("focus_guard.signals.os.readlink", return_value="/home/omar"):
+            self.assertEqual(signals.proc_info(4444), ("gnome-terminal-", "/home/omar"))
+
+        def fake_open_empty(path, mode="r"):
+            if path == "/proc/5555/comm":
+                return mock_open(read_data="gnome-terminal-\n")()
+            if path == "/proc/5555/cmdline":
+                return mock_open(read_data=b"")()
+            raise FileNotFoundError(path)
+
+        with patch("builtins.open", side_effect=fake_open_empty), \
+             patch("focus_guard.signals.os.readlink", return_value="/home/omar"):
+            self.assertEqual(signals.proc_info(5555), ("gnome-terminal-", "/home/omar"))
+
 
 class TestActiveWindow(unittest.TestCase):
     def test_no_window_id_in_output(self):

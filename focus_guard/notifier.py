@@ -27,6 +27,34 @@ def notify(title, message, urgency="normal"):
     return _run(["notify-send", "-u", level, "--", title, message])
 
 
+def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="normal"):
+    """Send a desktop notification with optional Trust/Snooze actions; fallback to notify()."""
+    level = urgency if urgency in _VALID_URGENCIES else "normal"
+    try:
+        import gi
+
+        gi.require_version("Notify", "0.7")
+        from gi.repository import Notify
+
+        Notify.init("focus-guard")
+        n = Notify.Notification.new(title, message, "appointment-soon")
+        if hasattr(n, "set_urgency"):
+            urgency_map = {
+                "low": Notify.Urgency.LOW,
+                "normal": Notify.Urgency.NORMAL,
+                "critical": Notify.Urgency.CRITICAL,
+            }
+            n.set_urgency(urgency_map[level])
+        if callable(on_trust):
+            n.add_action("trust", "Trust this app", lambda _n, _a: on_trust())
+        if callable(on_snooze):
+            n.add_action("snooze", "Snooze 5m", lambda _n, _a: on_snooze())
+        n.show()
+        return True
+    except Exception:
+        return notify(title, message, urgency=level)
+
+
 def bell():
     """Play the system bell with player/sound fallbacks; return True on success."""
     sound = next((path for path in (_BELL, _BELL_FALLBACK) if os.path.exists(path)), None)

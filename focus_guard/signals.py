@@ -145,6 +145,16 @@ def proc_info(pid):
             comm = f.read().strip()
     except OSError:
         comm = None
+    if comm is not None and len(comm) == 15:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read()
+            argv0 = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+            base = os.path.basename(argv0).strip()
+            if base and (base.startswith(comm) or len(base) > len(comm)):
+                comm = base
+        except OSError:
+            pass
     try:
         cwd = os.readlink(f"/proc/{pid}/cwd")
     except OSError:

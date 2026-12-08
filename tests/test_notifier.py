@@ -1,6 +1,8 @@
 """Unit tests for focus_guard.notifier."""
 
 import subprocess
+import sys
+import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -211,6 +213,87 @@ class TestBell(unittest.TestCase):
              patch("focus_guard.notifier.os.path.exists", return_value=True), \
              patch("focus_guard.notifier.subprocess.run", side_effect=OSError("audio fail")):
             self.assertFalse(notifier.bell())
+
+
+class TestNotifyActionable(unittest.TestCase):
+    @staticmethod
+    def _make_fake_gi(notification):
+        notify_mod = MagicMock()
+        notify_mod.Urgency.LOW = "LOW"
+        notify_mod.Urgency.NORMAL = "NORMAL"
+        notify_mod.Urgency.CRITICAL = "CRITICAL"
+        notify_mod.Notification.new.return_value = notification
+
+        gi_mod = types.ModuleType("gi")
+        gi_mod.require_version = MagicMock()
+        gi_repo = types.ModuleType("gi.repository")
+        gi_repo.Notify = notify_mod
+        gi_mod.repository = gi_repo
+        return gi_mod, gi_repo, notify_mod
+
+    def test_notify_actionable_registers_actions_and_invokes_callbacks(self):
+        notification = MagicMock()
+        gi_mod, gi_repo, notify_mod = self._make_fake_gi(notification)
+        trust_cb = MagicMock()
+        snooze_cb = MagicMock()
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            ok = notifier.notify_actionable(
+                "Focus Guard",
+                "Off-task app",
+                on_trust=trust_cb,
+                on_snooze=snooze_cb,
+                urgency="critical",
+            )
+
+        self.assertTrue(ok)
+        gi_mod.require_version.assert_called_once_with("Notify", "0.7")
+        notify_mod.init.assert_called_once_with("focus-guard")
+        notify_mod.Notification.new.assert_called_once_with(
+            "Focus Guard", "Off-task app", "appointment-soon"
+        )
+        notification.set_urgency.assert_called_once_with("CRITICAL")
+        notification.show.assert_called_once_with()
+
+        actions = {c.args[0]: c.args for c in notification.add_action.call_args_list}
+        self.assertEqual(set(actions), {"trust", "snooze"})
+        self.assertEqual(actions["trust"][1], "Trust this app")
+        self.assertEqual(actions["snooze"][1], "Snooze 5m")
+
+        actions["trust"][2](notification, "trust")
+        actions["snooze"][2](notification, "snooze")
+        trust_cb.assert_called_once_with()
+        snooze_cb.assert_called_once_with()
+
+    def test_notify_actionable_urgency_mapping_and_invalid_fallback(self):
+        cases = [
+            ("low", "LOW"),
+            ("normal", "NORMAL"),
+            ("critical", "CRITICAL"),
+            ("invalid", "NORMAL"),
+            (None, "NORMAL"),
+        ]
+        for requested, expected in cases:
+            with self.subTest(requested=requested):
+                notification = MagicMock()
+                gi_mod, gi_repo, _ = self._make_fake_gi(notification)
+                with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+                    ok = notifier.notify_actionable("Title", "Body", urgency=requested)
+                self.assertTrue(ok)
+                notification.set_urgency.assert_called_once_with(expected)
+                notification.add_action.assert_not_called()
+
+    def test_notify_actionable_falls_back_to_notify_on_exception(self):
+        notification = MagicMock()
+        notification.show.side_effect = RuntimeError("dbus unavailable")
+        gi_mod, gi_repo, _ = self._make_fake_gi(notification)
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}), \
+             patch("focus_guard.notifier.notify", return_value=True) as m_notify:
+            ok = notifier.notify_actionable("Title", "Body", urgency="bogus")
+
+        self.assertTrue(ok)
+        m_notify.assert_called_once_with("Title", "Body", urgency="normal")
 
 
 if __name__ == "__main__":

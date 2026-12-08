@@ -106,11 +106,28 @@ def cmd_start(args):
                 if outcome["state_changed"]:
                     print(f"[{time.strftime('%H:%M:%S')}] state: {info['state']}{suffix}")
                 if outcome["trigger_alert"]:
-                    print(
-                        f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
-                    )
-                    msg = f"Strayed from task '{args.task}': {reason or sample.get('title') or '(none)'}"
-                    if notify_on and not notify("focus-guard", msg):
+                    if info.get("alert_count", 1) >= 2:
+                        msg = (
+                            f"Still off-task ({max(1, int(info.get('off_task_sec', 0) // 60))}m): "
+                            f"{info.get('reason', '')}"
+                        )
+                    else:
+                        msg = f"Strayed from task '{args.task}': {sample.get('title') or '(none)'}"
+                    if outcome["state_changed"]:
+                        print(
+                            f"[{time.strftime('%H:%M:%S')}] alert: strayed from task '{args.task}'{suffix}"
+                        )
+                    else:
+                        print(f"[{time.strftime('%H:%M:%S')}] alert: {msg}")
+                    if info.get("alert_count", 1) >= 2:
+                        app_name = (sample.get("proc") or sample.get("cls") or "").strip()
+                        if app_name:
+                            print(
+                                f"  Tip: run 'focus-guard rules trust {app_name}' to allow this app"
+                            )
+                    if notify_on and not notify(
+                        "focus-guard", msg, urgency=info.get("urgency", "normal")
+                    ):
                         print(
                             "focus-guard: warning: desktop notification failed (notify-send unavailable or errored)",
                             file=sys.stderr,

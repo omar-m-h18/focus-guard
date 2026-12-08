@@ -99,6 +99,12 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(len(rep["top_distractions"]), 3)
         self.assertEqual(rep["top_distractions"][0], ["firefox", 2])
         self.assertIn(["YouTube", 1], rep["top_distractions"])
+        self.assertEqual(
+            set(rep["top_distraction_secs"].keys()),
+            {label for label, _ in rep["top_distractions"]},
+        )
+        self.assertEqual(rep["top_distraction_secs"]["firefox"], 4.0)
+        self.assertEqual(rep["top_distraction_secs"]["YouTube"], 2.0)
         self.assertEqual(rep["top_apps"][0], ["code", 6])
         self.assertEqual(rep["top_apps"][1], ["firefox", 2])
 
@@ -117,6 +123,7 @@ class TestSummarize(unittest.TestCase):
                 "longest_streak_sec": 0.0,
                 "alerts": 0,
                 "top_distractions": [],
+                "top_distraction_secs": {},
                 "top_apps": [],
             },
         )
@@ -153,6 +160,24 @@ class TestFormatSummary(unittest.TestCase):
 
         override_text = summary.format_summary(rep, days=1)
         self.assertIn("last 1 day", override_text)
+
+    def test_populated_report_with_top_distraction_secs(self):
+        rep = {
+            "days": 1,
+            "samples": 5,
+            "on_task_samples": 2,
+            "off_task_samples": 3,
+            "focus_pct": 40.0,
+            "focused_sec": 60.0,
+            "off_task_sec": 170.0,
+            "longest_streak_sec": 60.0,
+            "alerts": 1,
+            "top_distractions": [["youtube", 2], ["firefox", 1], ["reddit", 1]],
+            "top_distraction_secs": {"youtube": 45.0, "firefox": 125.0},
+            "top_apps": [["code", 2], ["youtube", 2], ["firefox", 1]],
+        }
+        text = summary.format_summary(rep)
+        self.assertIn("youtube (45s), firefox (2m 5s), reddit (1)", text)
 
 
 if __name__ == "__main__":

@@ -9,13 +9,16 @@ class Detector:
     ``recover_samples`` consecutive on-task samples, re-arming alerts.
     """
 
-    def __init__(self, grace_sec=30.0, recover_samples=2):
+    def __init__(self, grace_sec=30.0, recover_samples=2, repeat_sec=180.0):
         self.grace_sec = max(0.0, float(grace_sec))
         self.recover_samples = max(1, int(recover_samples))
+        self.repeat_sec = max(0.0, float(repeat_sec))
         self.state = "on_task"
         self._off_since = None
         self._on_count = 0
         self._alerted = False
+        self._alert_count = 0
+        self._last_alert_t = None
         self._last_t = None
 
     def set_grace(self, grace_sec):
@@ -36,6 +39,8 @@ class Detector:
             if self.state == "strayed" and self._on_count >= self.recover_samples:
                 self.state = "on_task"
                 self._alerted = False
+                self._alert_count = 0
+                self._last_alert_t = None
         else:
             self._on_count = 0
             if self._off_since is None:
@@ -45,9 +50,21 @@ class Detector:
                 self.state = "strayed"
                 self._alerted = False
 
-        alert = self.state == "strayed" and not self._alerted
+        alert = False
+        if self.state == "strayed":
+            if not self._alerted:
+                alert = True
+            elif (
+                self.repeat_sec > 0
+                and self._last_alert_t is not None
+                and (t - self._last_alert_t) / 1000.0 >= self.repeat_sec
+            ):
+                alert = True
         if alert:
             self._alerted = True
+            self._last_alert_t = t
+            self._alert_count += 1
+        urgency = "critical" if self._alert_count >= 2 else "normal"
 
         if self.state == "strayed":
             phase = "strayed"
@@ -63,5 +80,7 @@ class Detector:
             "off_task_sec": off_task_sec,
             "grace_sec": self.grace_sec,
             "alert": alert,
+            "alert_count": self._alert_count,
+            "urgency": urgency,
             "reason": reason,
         }

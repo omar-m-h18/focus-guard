@@ -1,46 +1,55 @@
-# AGENTS.md — focus-guard (offline task-drift monitor)
+# AGENTS.md — focus-guard
 
-## Quick commands
-- Syntax check: `python3 -m py_compile focus_guard/*.py`
-- Unit tests: `python3 -m unittest discover -s tests -v` (131 tests, all pass)
-- First always run: `bash ./focus-guard/launch.sh` or `./focus-guard/scripts/check_constraints.sh`
-- Status: `focus-guard status` / `--json`
-- Log: `focus-guard log` / `--follow` / `--tail --lines N` / `--file PATH`
-- Rules: `focus-guard rules list/trust/flag/remove`
+Offline, privacy-first task-drift monitor for Linux/X11.
 
-## Entry points
-- `cli.py main(argv=None)` — argparse parser; subcommands `start|status|log|rules`.
-- `gui.py App(...)` — GTK3 window; mnemonics: **Alt+W** What?, **Alt+G** Set Goal, **Alt+T** Trust, **Alt+F** Flag, **Alt+M** Manage, **Alt+P** Pause, **Alt+N** Notifications, **Alt+S** Sound, **Alt+C** Clear history, **Alt+A** Activity.
-- `detector.py Detector(grace_sec, recover_samples)` — grace-period state machine (on_task / strayed / grace).
-- `matcher.py Evaluator` — stopword-parsed `Task`, RuleStore precedence (user > distractions > keywords > APP_ALIASES), Affinity weights title .45 / proc .35 / cwd .10 / url .10.
-- `signals.py collect()` — xprop WM_NAME/_NET_WM_NAME, WM_CLASS, _NET_WM_PID, `/proc/<pid>/comm` & cwd, URL regex in title, libXss `idle_ms`. Never raises exceptions.
-- `notifier.py notify(title, message)`, `bell()` — notify-send / paplay / pw-play / canberra bell.
+## Stack & Constraints
 
-## Rules (persistent)
-- Path: `~/.local/state/focus-guard/rules.json` (trusted_apps, flagged_apps, trusted_keywords, flagged_keywords). Managed by `RuleStore.load/save`. Actions: `focus-guard rules trust <app>`, `flag <app>`, `trust/flag keyword`, `remove <kind> <value>`.
+- **Runtime**: Python 3.12+ stdlib + `python3-gi` (`Gtk 3.0`, `Notify 0.7`, optional `AyatanaAppIndicator3`). Zero third-party Python packages; **no `pip`**.
+- **Display**: X11 session required (`DISPLAY=:0.0`); Wayland is unsupported.
+- **Offline only**: zero network imports (`socket`, `urllib`, `http`, `requests`) anywhere in `focus_guard/`.
+- **Subprocesses**: strictly list-form (`shell=False`), no `str.format()` interpolation.
+- **No privileged ops**: no `/dev/input` reads, no `sudo` / root operations.
+- **State dir**: `~/.local/state/focus-guard/` (`state.json`, `log.jsonl` with 1 MiB rotation to `log.jsonl.1`, `rules.json`, `focus-guard.lock`).
 
-## Alerts & recovery
-- Alert fires **once** per strayed sample when off-task continuous ≥ `grace_sec` (default 30s). Resumes after `recover_samples` (default 2) consecutive on-task samples. Hysteresis: alert after `D >= enter` (0.8s, `--hyst`), resume after `D <= exit` (0.6s, `--hyst_samples=3`).
+## Commands
 
-## Grace selector
-- Combo pick nearest of 15/30/45/60s; changing updates `detector.grace_sec` and enqueues alert.
+```bash
+# Syntax check
+python3 -m py_compile focus_guard/*.py
 
-## Idle & no-window handling
-- Idle >30s pauses sampling ("monitoring paused"). No active window → skip update, stay last known state. **Focusing the GUI window itself is ignored** during sampling (preserves current status/last external window).
+# Constraint verification
+./scripts/check_constraints.sh
 
-## Environment quirks
-- apt only, no pip. Required apt packages: `x11-utils` (xprop), `wmctrl`, `libnotify-bin` (notify-send), `pulseaudio-utils` (paplay), `libxss1`, `procps`. GUI needs `python3-gi` + `gir1.2-gtk-3.0`. X11 session required (`DISPLAY=:0.0`); **Wayland unsupported**. Windows may report an unmapped window manager — process still runs and samples.
+# Full unit test suite (headless)
+DISPLAY="" python3 -m unittest discover -s tests -v
 
-## Constraints (non-negotiable)
-- Fully offline: no `socket`/`urllib`/`http`/`requests` imports. State/log live in `~/.local/state/focus-guard/` (`state.json`, `log.jsonl`); log appended at 1 Hz, no rotation.
-- Subprocess calls strictly list-form, **no `shell=True`**, **no `str.format()`** interpolation.
-- No `/dev/input` reads; no root/privileged ops.
-- Idle >30s stops sampling; no active window stops updates.
-- Focus the GUI window during sampling is ignored (preserve last external window).
+# CLI / GUI entrypoints
+./focus-guard start --task "python terminal focus"
+./focus-guard status [--json]
+./focus-guard summary [--days N | --week] [--json]
+./focus-guard rules {list,trust,flag,remove}
+./launch.sh
+python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]
+```
 
-## Verifying work
-- `git status` clean; `git log` shows commits.
-- Before editing: run `scripts/check_constraints.sh`.
+## Module Map
 
-## Testing
-- All 131 tests in `tests/` pass via `unittest discover -s tests -v`. Covered: signals, matcher, detector, notifier, CLI, GUI, rules.
+- `focus_guard/signals.py` — `collect()` gathers active X11 window (`xprop`), `WM_CLASS`, `_NET_WM_PID`, `/proc/<pid>/comm` + `cwd`, URL regex from title, and `libXss` `idle_ms`. Never raises.
+- `focus_guard/matcher.py` — `Task` (stopword-filtered goal tokens), `RuleStore` (`rules.json`), `Evaluator` (user rules > built-in distractions > goal tokens / 3+ char prefixes / `APP_ALIASES`).
+- `focus_guard/detector.py` — `Detector(grace_sec, recover_samples)` state machine (`on_task` → `grace` → `strayed`; escalates `urgency` from `"normal"` to `"critical"` on `alert_count >= 2`).
+- `focus_guard/state.py` — atomic `state.json` writes, `fcntl.flock` single-instance lock (`focus-guard.lock`), `log.jsonl` append + 1 MiB rotation.
+- `focus_guard/monitor.py` — shared `Monitor` loop orchestrating `signals` → `matcher` → `detector` → `state` + `notifier` for CLI and GUI.
+- `focus_guard/notifier.py` — `notify()` (`Notify 0.7` with `Trust this app` / `Snooze 5m` actions, falling back to `notify-send`) and `bell()` (`paplay` / `pw-play` / `canberra-gtk-play`).
+- `focus_guard/summary.py` — aggregates `log.jsonl` (+ `log.jsonl.1`) into focus rate, time breakdown, longest streak, alert count, and top distractions.
+- `focus_guard/cli.py` — `main(argv=None)` argparse CLI (`start`, `status`, `log`, `summary`, `rules`).
+- `focus_guard/gui.py` — `App` GTK3 window (Hero status card, goal presets, rule buttons, `Break 5m` snooze, `Daily summary…`, `Manage rules…`, collapsible activity log, optional tray).
+
+## Testing & Gotchas
+
+- **Headless GTK testing**: patch `gui.Gtk` / `gui.GLib` attributes with `unittest.mock.patch.object` (see `tests/test_gui.py`); **never mutate `sys.modules`** to mock `gi`.
+- **State isolation**: tests must pass `rules_path`, `state_file`, and `log_file` inside `tempfile.TemporaryDirectory()` so they never touch `~/.local/state/focus-guard/`.
+- **Idle > 30 s**: pauses sampling (`IDLE — PAUSED`) without incrementing off-task time or resetting state.
+- **No active window (`0x0`)**: `has_active_window()` returns `False`; skip evaluation and preserve last known state.
+- **GUI self-focus**: focusing the Focus Guard window itself is ignored during sampling so it does not overwrite the last external window or trigger drift.
+- **`comm` 15-byte truncation**: Linux `TASK_COMM_LEN` truncates `/proc/<pid>/comm` at 15 bytes; `proc_info()` falls back to `/proc/<pid>/cmdline` basename when `len(comm) == 15`.
+- **`libXss` reconnect**: `idle_ms()` caches the X11 display handle via `XOpenDisplay(None)` and reconnects/handles missing display cleanly without raising.

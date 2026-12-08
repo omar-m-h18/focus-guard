@@ -676,6 +676,122 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         notify_mock.assert_called_once()
         bell_mock.assert_called_once_with()
 
+    def test_start_escalating_alert_urgency_and_repeat_stdout(self):
+        off_task = {
+            "win_id": "0x100",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/home/user",
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+        samples = [dict(off_task), dict(off_task)]
+        timestamps = [1000.0, 1060.0]
+        outcomes = [
+            {
+                "kind": "evaluated",
+                "state_changed": True,
+                "trigger_alert": True,
+                "info": {
+                    "state": "strayed",
+                    "on_task": False,
+                    "off_task_sec": 2.0,
+                    "reason": "Distracting domain 'youtube.com'",
+                    "alert": True,
+                    "alert_count": 1,
+                    "urgency": "normal",
+                },
+            },
+            {
+                "kind": "evaluated",
+                "state_changed": False,
+                "trigger_alert": True,
+                "info": {
+                    "state": "strayed",
+                    "on_task": False,
+                    "off_task_sec": 125.0,
+                    "reason": "Distracting domain 'youtube.com'",
+                    "alert": True,
+                    "alert_count": 2,
+                    "urgency": "critical",
+                },
+            },
+        ]
+
+        with mock.patch.object(cli.Monitor, "step", side_effect=outcomes):
+            rc, out, err, notify_mock, _bell_mock = self._run_start(
+                ["start", "--task", "python coding", "--grace", "1.0", "--notify"],
+                samples,
+                timestamps,
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(notify_mock.call_count, 2)
+        first_call, second_call = notify_mock.call_args_list
+        self.assertEqual(
+            first_call,
+            mock.call(
+                "focus-guard",
+                "Strayed from task 'python coding': Cat Videos - YouTube",
+                urgency="normal",
+            ),
+        )
+        self.assertEqual(
+            second_call,
+            mock.call(
+                "focus-guard",
+                "Still off-task (2m): Distracting domain 'youtube.com'",
+                urgency="critical",
+            ),
+        )
+        self.assertIn(
+            "alert: Still off-task (2m): Distracting domain 'youtube.com'",
+            out,
+        )
+        self.assertIn(
+            "  Tip: run 'focus-guard rules trust firefox' to allow this app",
+            out,
+        )
+
+    def test_start_escalation_trust_tip_edges(self):
+        # alert_count=1 should not print tip; alert_count=2 falls back to cls; empty proc+cls prints no tip
+        s1 = {"win_id": "0x1", "title": "Distraction", "cls": "app1", "proc": "app1", "cwd": "", "url": "", "idle_ms": 0}
+        s2 = {"win_id": "0x2", "title": "Distraction", "cls": "MyApp", "proc": "", "cwd": "", "url": "", "idle_ms": 0}
+        s3 = {"win_id": "0x3", "title": "Distraction", "cls": "", "proc": "  ", "cwd": "", "url": "", "idle_ms": 0}
+        outcomes = [
+            {
+                "kind": "evaluated",
+                "state_changed": True,
+                "trigger_alert": True,
+                "info": {"state": "strayed", "on_task": False, "off_task_sec": 2.0, "reason": "off", "alert": True, "alert_count": 1, "urgency": "normal"},
+            },
+            {
+                "kind": "evaluated",
+                "state_changed": False,
+                "trigger_alert": True,
+                "info": {"state": "strayed", "on_task": False, "off_task_sec": 65.0, "reason": "off", "alert": True, "alert_count": 2, "urgency": "critical"},
+            },
+            {
+                "kind": "evaluated",
+                "state_changed": False,
+                "trigger_alert": True,
+                "info": {"state": "strayed", "on_task": False, "off_task_sec": 125.0, "reason": "off", "alert": True, "alert_count": 3, "urgency": "critical"},
+            },
+        ]
+        with mock.patch.object(cli.Monitor, "step", side_effect=outcomes):
+            rc, out, err, _notify_mock, _bell_mock = self._run_start(
+                ["start", "--task", "coding", "--grace", "1.0"],
+                [s1, s2, s3],
+                [1000.0, 1060.0, 1120.0],
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertNotIn("rules trust app1", out)
+        self.assertIn("  Tip: run 'focus-guard rules trust MyApp' to allow this app", out)
+        self.assertEqual(out.count("Tip: run 'focus-guard rules trust"), 1)
+
     def test_start_failed_notify_and_bell_warn_on_stderr(self):
         off_task = {
             "win_id": "0x100",
@@ -909,7 +1025,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("Off-task time:    2s", text)
         self.assertIn("Longest streak:   3s", text)
         self.assertIn("Alerts:           1", text)
-        self.assertIn("Top distractions: firefox (1)", text)
+        self.assertIn("Top distractions: firefox (2s)", text)
 
     def test_summary_week_and_custom_file(self):
         now = time.time()
@@ -928,7 +1044,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         text = out.getvalue()
         self.assertIn("Focus summary (last 7 days, 2 samples):", text)
         self.assertIn("Focus rate:       50.0%", text)
-        self.assertIn("Top distractions: steam (1)", text)
+        self.assertIn("Top distractions: steam (1s)", text)
         self.assertNotIn("vlc", text)
 
         out = io.StringIO()

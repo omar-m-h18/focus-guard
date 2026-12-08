@@ -80,6 +80,7 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
     alerts = 0
     app_counts: collections.Counter[str] = collections.Counter()
     distraction_counts: collections.Counter[str] = collections.Counter()
+    distraction_secs: collections.defaultdict[str, float] = collections.defaultdict(float)
 
     prev_ts = 0.0
     for i, (ts, rec) in enumerate(filtered):
@@ -105,12 +106,16 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
             off_task_sec += dt
             current_streak = 0.0
             distraction_counts[label] += 1
+            distraction_secs[label] += dt
 
         if bool(rec.get("alert")):
             alerts += 1
 
     off_task_samples = samples - on_task_samples
     focus_pct = round(100.0 * on_task_samples / samples, 1) if samples else 0.0
+    top_distractions = [
+        [label, count] for label, count in distraction_counts.most_common(3)
+    ]
 
     return {
         "days": days,
@@ -122,9 +127,10 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
         "off_task_sec": off_task_sec,
         "longest_streak_sec": longest_streak_sec,
         "alerts": alerts,
-        "top_distractions": [
-            [label, count] for label, count in distraction_counts.most_common(3)
-        ],
+        "top_distractions": top_distractions,
+        "top_distraction_secs": {
+            label: round(distraction_secs[label], 1) for label, _ in top_distractions
+        },
         "top_apps": [[label, count] for label, count in app_counts.most_common(3)],
     }
 
@@ -158,11 +164,17 @@ def format_summary(report: dict, days=None) -> str:
         period = "all recorded activity"
 
     top_distractions = report.get("top_distractions") or []
-    distractions_str = (
-        ", ".join(f"{label} ({count})" for label, count in top_distractions)
-        if top_distractions
-        else "(none)"
-    )
+    top_distraction_secs = report.get("top_distraction_secs") or {}
+    if top_distractions:
+        parts = []
+        for label, count in top_distractions:
+            if label in top_distraction_secs and _is_numeric(top_distraction_secs[label]):
+                parts.append(f"{label} ({_format_duration(top_distraction_secs[label])})")
+            else:
+                parts.append(f"{label} ({count})")
+        distractions_str = ", ".join(parts)
+    else:
+        distractions_str = "(none)"
 
     lines = [
         f"Focus summary ({period}, {samples} samples):",
