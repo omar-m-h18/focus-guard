@@ -60,6 +60,32 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ## Quick Install
+
+            ### Debian / Ubuntu / Mint (`.deb`)
+            Download `focus-guard_*_all.deb` from **Assets** below, then install:
+            ```bash
+            sudo apt install ./focus-guard_*_all.deb
+            ```
+
+            ### Arch Linux / CachyOS (`PKGBUILD`)
+            ```bash
+            git clone https://github.com/omar-m-h18/focus-guard.git
+            cd focus-guard/packaging/arch
+            FOCUS_GUARD_LOCAL=1 makepkg -si
+            ```
+
+            ### Any Linux Distro (`install.sh`)
+            ```bash
+            git clone https://github.com/omar-m-h18/focus-guard.git
+            cd focus-guard
+            ./install.sh
+            ```
+
+            > **Note:** Requires an active **X11** session (`DISPLAY=:0.0`). Verify downloads with `sha256sum -c SHA256SUMS.txt`.
+
+            ---
           files: |
             dist/*.deb
             dist/*.whl
