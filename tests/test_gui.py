@@ -3326,6 +3326,8 @@ class TestVisualDesignImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn("fg-why", self.app.why_label.get_style_context().classes)
         self.assertIn("fg-meta", self.app.session_label.get_style_context().classes)
         self.assertIn("fg-muted", self.app.session_label.get_style_context().classes)
+        real_provider = gui.Gtk._real_mod.CssProvider()
+        real_provider.load_from_data(gui._CSS)
 
     def test_hero_pill_halign_and_ctrl_box_separator(self):
         self.assertEqual(self.app.hero_state.halign, gui.Gtk.Align.START)

@@ -86,7 +86,6 @@ _CSS = b"""
 }
 .fg-meta {
     font-size: 0.9em;
-    font-variant-numeric: tabular-nums;
 }
 .fg-mono {
     font-family: monospace;
