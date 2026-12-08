@@ -477,7 +477,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
 
     def test_follow_log_initial_tail_append_truncation_and_interrupt(self):
         cli._ensure_dirs()
-        with open(self.log_file, "w", encoding="utf-8") as f:
+        with open(self.log_file, "w", encoding="utf-8", newline="\n") as f:
             f.write("line-1\nline-2\nline-3\n")
 
         calls = {"n": 0}
@@ -485,10 +485,10 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
         def fake_sleep(_interval):
             calls["n"] += 1
             if calls["n"] == 1:
-                with open(self.log_file, "a", encoding="utf-8") as f:
+                with open(self.log_file, "a", encoding="utf-8", newline="\n") as f:
                     f.write("line-4\n")
             elif calls["n"] == 2:
-                with open(self.log_file, "w", encoding="utf-8") as f:
+                with open(self.log_file, "w", encoding="utf-8", newline="\n") as f:
                     f.write("reset-1\n")
             else:
                 raise KeyboardInterrupt
@@ -705,6 +705,7 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
     def test_start_restores_signal_handlers_on_exit_and_error(self):
         old_int = lambda *_args: None
         old_term = lambda *_args: None
+        old_break = lambda *_args: None
 
         for raise_in_collect in (False, True):
             with self.subTest(raise_in_collect=raise_in_collect):
@@ -712,6 +713,8 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
                     signal.SIGINT: old_int,
                     signal.SIGTERM: old_term,
                 }
+                if hasattr(signal, "SIGBREAK"):
+                    current_handlers[signal.SIGBREAK] = old_break
 
                 def fake_signal(signum, handler):
                     prev = current_handlers[signum]
