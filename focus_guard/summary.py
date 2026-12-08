@@ -2,6 +2,7 @@
 
 import collections
 import json
+import math
 import os
 import time
 
@@ -38,16 +39,31 @@ def read_log_records(log_file=None, include_rotated=True) -> list[dict]:
 
 
 def _is_numeric(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+_DISTRACTION_REASON_PREFIX = "Distraction detected: "
 
 
 def _record_label(rec: dict) -> str:
-    for key in ("proc", "title"):
-        val = rec.get(key)
-        if val is not None:
-            text = str(val).strip()
-            if text:
-                return text
+    proc_val = rec.get("proc")
+    proc = str(proc_val).strip() if proc_val is not None else ""
+    if proc:
+        reason = rec.get("reason")
+        if isinstance(reason, str) and reason.startswith(_DISTRACTION_REASON_PREFIX):
+            kw = reason[len(_DISTRACTION_REASON_PREFIX):].strip()
+            if kw:
+                return f"{proc} · {kw}"
+        return proc
+
+    title_val = rec.get("title")
+    title = str(title_val).strip() if title_val is not None else ""
+    if title:
+        return title
     return "unknown"
 
 
@@ -86,11 +102,12 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
     for i, (ts, rec) in enumerate(filtered):
         on_task = bool(rec.get("on_task", rec.get("state") == "on_task"))
         if i == 0:
-            dt = 1.0
+            dt = min(1.0, max_gap)
         else:
-            dt = min(max(ts - prev_ts, 0.0), max_gap)
-            if dt == 0:
-                dt = 0.0
+            gap = ts - prev_ts
+            if gap > max_gap:
+                current_streak = 0.0
+            dt = min(max(gap, 0.0), max_gap)
         prev_ts = ts
 
         label = _record_label(rec)
@@ -112,9 +129,21 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
             alerts += 1
 
     off_task_samples = samples - on_task_samples
-    focus_pct = round(100.0 * on_task_samples / samples, 1) if samples else 0.0
+    total_sec = focused_sec + off_task_sec
+    if total_sec > 0.0:
+        focus_pct = round(100.0 * focused_sec / total_sec, 1)
+    elif samples:
+        focus_pct = round(100.0 * on_task_samples / samples, 1)
+    else:
+        focus_pct = 0.0
+
+    sorted_distractions = sorted(
+        distraction_counts.items(),
+        key=lambda item: (distraction_secs[item[0]], item[1]),
+        reverse=True,
+    )
     top_distractions = [
-        [label, count] for label, count in distraction_counts.most_common(3)
+        [label, count] for label, count in sorted_distractions[:3]
     ]
 
     return {
@@ -176,9 +205,13 @@ def format_summary(report: dict, days=None) -> str:
     else:
         distractions_str = "(none)"
 
+    focus_pct = report.get("focus_pct")
+    if not _is_numeric(focus_pct):
+        focus_pct = 0.0
+
     lines = [
         f"Focus summary ({period}, {samples} samples):",
-        f"  Focus rate:       {report.get('focus_pct', 0.0):.1f}%",
+        f"  Focus rate:       {focus_pct:.1f}%",
         f"  Focused time:     {_format_duration(report.get('focused_sec', 0.0))}",
         f"  Off-task time:    {_format_duration(report.get('off_task_sec', 0.0))}",
         f"  Longest streak:   {_format_duration(report.get('longest_streak_sec', 0.0))}",

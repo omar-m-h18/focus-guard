@@ -54,6 +54,7 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["status"])
         self.assertEqual(rc, 1)
         self.assertIn("no state file", err.getvalue())
+        self.assertIn('Run \'focus-guard start --task "..."\' to begin.', err.getvalue())
 
     def test_write_state_and_cmd_status_json(self):
         cli._ensure_dirs()
@@ -180,6 +181,59 @@ class TestIdleAndStatus(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("unreadable or invalid", err.getvalue())
 
+    def test_cmd_status_running_pid_liveness_and_stopped_states(self):
+        cli._ensure_dirs()
+        base = {
+            "ts": time.time(),
+            "pid": 99999,
+            "title": "editor.py",
+            "class": "Code",
+            "proc": "code",
+            "idle_ms": 100,
+            "state": "on_task",
+            "on_task": True,
+            "off_task_sec": 0.0,
+            "reason": "Matched",
+            "alert": False,
+        }
+
+        # Alive via PermissionError
+        with open(self.state_file, "w") as f:
+            json.dump(dict(base, status="running"), f)
+        out = io.StringIO()
+        with (
+            mock.patch("focus_guard.cli.os.kill", side_effect=PermissionError("denied")) as kill_mock,
+            contextlib.redirect_stdout(out),
+        ):
+            rc = cli.main(["status"])
+        self.assertEqual(rc, 0)
+        kill_mock.assert_called_once_with(99999, 0)
+        self.assertIn("Status: running (pid 99999)", out.getvalue())
+        self.assertIn("State:", out.getvalue())
+        self.assertNotIn("Last state:", out.getvalue())
+
+        # Dead via ProcessLookupError -> stale
+        out = io.StringIO()
+        with (
+            mock.patch("focus_guard.cli.os.kill", side_effect=ProcessLookupError("no such process")) as kill_mock,
+            contextlib.redirect_stdout(out),
+        ):
+            rc = cli.main(["status"])
+        self.assertEqual(rc, 0)
+        kill_mock.assert_called_once_with(99999, 0)
+        self.assertIn("Status: stale (PID 99999 not running)", out.getvalue())
+        self.assertIn("Last state:", out.getvalue())
+
+        # Stopped -> stopped (not monitoring) + Last state
+        with open(self.state_file, "w") as f:
+            json.dump(dict(base, status="stopped"), f)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["status"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Status: stopped (not monitoring)", out.getvalue())
+        self.assertIn("Last state:", out.getvalue())
+
 
 class TestLog(_CliTempStateMixin, unittest.TestCase):
     def test_cmd_log_missing_file(self):
@@ -235,6 +289,38 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(out.getvalue(), "".join(lines[-3:]))
 
+    def test_cmd_log_defaults_to_last_20_and_all_dumps_full(self):
+        cli._ensure_dirs()
+        lines = [f"line-{i}\n" for i in range(1, 26)]
+        with open(self.log_file, "w") as f:
+            f.writelines(lines)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["log"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "".join(lines[-20:]))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["log", "--all"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), "".join(lines))
+
+    def test_cmd_log_lines_without_tail(self):
+        cli._ensure_dirs()
+        lines = [f"line-{i}\n" for i in range(1, 16)]
+        with open(self.log_file, "w") as f:
+            f.writelines(lines)
+
+        for flag in ("-n", "--lines"):
+            with self.subTest(flag=flag):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = cli.main(["log", flag, "4"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.getvalue(), "".join(lines[-4:]))
+
     def test_cmd_log_invalid_lines_returns_1(self):
         cli._ensure_dirs()
         with open(self.log_file, "w") as f:
@@ -278,7 +364,7 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["log", "--follow"])
 
         self.assertEqual(rc, 0)
-        popen_mock.assert_called_once_with(["tail", "-f", self.log_file])
+        popen_mock.assert_called_once_with(["tail", "-F", "--", self.log_file])
         proc.terminate.assert_called_once_with()
         proc.kill.assert_not_called()
         self.assertEqual(proc.wait.call_count, 2)
@@ -306,6 +392,75 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
         proc.terminate.assert_called_once_with()
         proc.kill.assert_called_once_with()
         self.assertEqual(proc.wait.call_count, 3)
+
+    def test_cmd_log_invalid_utf8_replaces_errors(self):
+        cli._ensure_dirs()
+        with open(self.log_file, "wb") as f:
+            f.write(b'{"a": "ok"}\nbad-\xff\xfe-bytes\n')
+
+        for argv in (["log"], ["log", "--tail"]):
+            with self.subTest(argv=argv):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = cli.main(argv)
+                self.assertEqual(rc, 0)
+                text = out.getvalue()
+                self.assertIn('{"a": "ok"}', text)
+                self.assertIn("\ufffd", text)
+
+    def test_cmd_log_follow_with_tail_and_lines(self):
+        cli._ensure_dirs()
+        with open(self.log_file, "w") as f:
+            f.write("entry\n")
+
+        cases = (
+            (["log", "--follow", "--tail"], ["tail", "-F", "-n", "10", "--", self.log_file]),
+            (["log", "--follow", "--lines", "25"], ["tail", "-F", "-n", "25", "--", self.log_file]),
+            (["log", "--follow", "--tail", "-n", "5"], ["tail", "-F", "-n", "5", "--", self.log_file]),
+        )
+        for argv, expected_cmd in cases:
+            with self.subTest(argv=argv):
+                proc = mock.MagicMock()
+                proc.wait.return_value = 0
+                with (
+                    mock.patch("focus_guard.cli.shutil.which", return_value="/usr/bin/tail"),
+                    mock.patch("subprocess.Popen", return_value=proc) as popen_mock,
+                ):
+                    rc = cli.main(argv)
+                self.assertEqual(rc, 0)
+                popen_mock.assert_called_once_with(expected_cmd)
+
+    def test_cmd_log_follow_popen_oserror_returns_1(self):
+        cli._ensure_dirs()
+        with open(self.log_file, "w") as f:
+            f.write("entry\n")
+
+        err = io.StringIO()
+        with (
+            mock.patch("focus_guard.cli.shutil.which", return_value="/usr/bin/tail"),
+            mock.patch("subprocess.Popen", side_effect=OSError("spawn failed")),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(["log", "--follow"])
+
+        self.assertEqual(rc, 1)
+        self.assertIn("failed to run tail", err.getvalue())
+
+    def test_cmd_log_follow_normalizes_negative_signal_exit_code(self):
+        cli._ensure_dirs()
+        with open(self.log_file, "w") as f:
+            f.write("entry\n")
+
+        for raw_rc, expected_rc in ((-15, 143), (-2, 130), (2, 2)):
+            with self.subTest(raw_rc=raw_rc):
+                proc = mock.MagicMock()
+                proc.wait.return_value = raw_rc
+                with (
+                    mock.patch("focus_guard.cli.shutil.which", return_value="/usr/bin/tail"),
+                    mock.patch("subprocess.Popen", return_value=proc),
+                ):
+                    rc = cli.main(["log", "--follow"])
+                self.assertEqual(rc, expected_rc)
 
 
 class TestHelp(unittest.TestCase):
@@ -337,6 +492,7 @@ class TestHelp(unittest.TestCase):
 
         log_help = " ".join(self._capture_help(cli.main, ["log", "--help"]).split())
         self.assertIn("--lines", log_help)
+        self.assertIn("--all", log_help)
         self.assertIn("default: 10", log_help)
         self.assertIn("examples:", log_help)
 
@@ -351,6 +507,8 @@ class TestHelp(unittest.TestCase):
         self.assertIn("list", rules_help)
         self.assertIn("trust", rules_help)
         self.assertIn("flag", rules_help)
+        self.assertIn("trust-keyword", rules_help)
+        self.assertIn("flag-keyword", rules_help)
         self.assertIn("remove", rules_help)
 
     def test_gui_help_contains_descriptions(self):
@@ -436,6 +594,115 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
                     rc = cli.main(argv)
                 self.assertEqual(rc, 1)
                 self.assertIn("at least one keyword", err.getvalue())
+
+    def test_start_invalid_interval_returns_1(self):
+        for val in ("0", "-1.5", "nan", "inf", "-inf"):
+            with self.subTest(interval=val):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(cli.state, "acquire_lock") as acq_mock,
+                    contextlib.redirect_stderr(err),
+                ):
+                    rc = cli.main(["start", "--task", "python", f"--interval={val}"])
+                self.assertEqual(rc, 1)
+                self.assertIn("--interval", err.getvalue())
+                acq_mock.assert_not_called()
+
+    def test_start_invalid_grace_returns_1_and_zero_allowed(self):
+        for val in ("-0.1", "nan", "inf", "-inf"):
+            with self.subTest(grace=val):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(cli.state, "acquire_lock") as acq_mock,
+                    contextlib.redirect_stderr(err),
+                ):
+                    rc = cli.main(["start", "--task", "python", f"--grace={val}"])
+                self.assertEqual(rc, 1)
+                self.assertIn("--grace", err.getvalue())
+                acq_mock.assert_not_called()
+
+        on_task = {
+            "win_id": "0x200",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "cwd": "/home/user/coding",
+            "url": None,
+            "idle_ms": 50,
+        }
+        rc, out, _err, _n, _b = self._run_start(
+            ["start", "--task", "python coding", "--grace", "0"],
+            [on_task],
+            [1000.0],
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("grace=0s", out)
+
+    def test_start_releases_lock_when_monitor_init_raises(self):
+        with (
+            mock.patch.object(cli.state, "acquire_lock", wraps=cli.state.acquire_lock) as acq_mock,
+            mock.patch.object(cli.state, "release_lock", wraps=cli.state.release_lock) as rel_mock,
+            mock.patch.object(cli, "Monitor", side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(RuntimeError):
+                cli.main(["start", "--task", "python coding"])
+
+        acq_mock.assert_called_once()
+        rel_mock.assert_called_once()
+        lock_path = os.path.join(self.state_dir, "focus-guard.lock")
+        reacquired = cli.state.acquire_lock(lock_path)
+        self.assertIsNotNone(reacquired)
+        cli.state.release_lock(reacquired)
+
+    def test_start_restores_signal_handlers_on_exit_and_error(self):
+        old_int = lambda *_args: None
+        old_term = lambda *_args: None
+
+        for raise_in_collect in (False, True):
+            with self.subTest(raise_in_collect=raise_in_collect):
+                current_handlers = {
+                    signal.SIGINT: old_int,
+                    signal.SIGTERM: old_term,
+                }
+
+                def fake_signal(signum, handler):
+                    prev = current_handlers[signum]
+                    current_handlers[signum] = handler
+                    return prev
+
+                def fake_collect():
+                    if raise_in_collect:
+                        raise RuntimeError("collect failed")
+                    return {
+                        "win_id": "0x200",
+                        "title": "python coding",
+                        "cls": "Alacritty",
+                        "proc": "python",
+                        "cwd": "/home/user/coding",
+                        "url": None,
+                        "idle_ms": 50,
+                    }
+
+                def fake_nap(_stopped, _interval):
+                    current_handlers[signal.SIGINT](signal.SIGINT, None)
+
+                with (
+                    mock.patch("signal.signal", side_effect=fake_signal),
+                    mock.patch.object(cli.signals, "collect", side_effect=fake_collect),
+                    mock.patch.object(cli, "_nap", side_effect=fake_nap),
+                    mock.patch.object(cli.state, "release_lock", wraps=cli.state.release_lock) as rel_mock,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    if raise_in_collect:
+                        with self.assertRaises(RuntimeError):
+                            cli.main(["start", "--task", "python coding"])
+                    else:
+                        rc = cli.main(["start", "--task", "python coding"])
+                        self.assertEqual(rc, 0)
+
+                self.assertIs(current_handlers[signal.SIGINT], old_int)
+                self.assertIs(current_handlers[signal.SIGTERM], old_term)
+                rel_mock.assert_called_once()
 
     def test_start_acquires_and_releases_lock_and_marks_stopped(self):
         on_task = {
@@ -792,6 +1059,26 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("  Tip: run 'focus-guard rules trust MyApp' to allow this app", out)
         self.assertEqual(out.count("Tip: run 'focus-guard rules trust"), 1)
 
+    def test_start_escalation_trust_tip_quotes_spaces(self):
+        sample = {"win_id": "0x1", "title": "Distraction", "cls": "chrome", "proc": "Google Chrome", "cwd": "", "url": "", "idle_ms": 0}
+        outcomes = [
+            {
+                "kind": "evaluated",
+                "state_changed": False,
+                "trigger_alert": True,
+                "info": {"state": "strayed", "on_task": False, "off_task_sec": 65.0, "reason": "off", "alert": True, "alert_count": 2, "urgency": "critical"},
+            },
+        ]
+        with mock.patch.object(cli.Monitor, "step", side_effect=outcomes):
+            rc, out, err, _notify_mock, _bell_mock = self._run_start(
+                ["start", "--task", "coding", "--grace", "1.0"],
+                [sample],
+                [1060.0],
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn("  Tip: run 'focus-guard rules trust 'Google Chrome'' to allow this app", out)
+
     def test_start_failed_notify_and_bell_warn_on_stderr(self):
         off_task = {
             "win_id": "0x100",
@@ -980,6 +1267,51 @@ class TestRules(_CliTempStateMixin, unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("must not be empty", err.getvalue())
 
+    def test_rules_trust_and_flag_remove_from_opposite_list(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["rules", "flag", "Firefox"]), 0)
+            self.assertEqual(cli.main(["rules", "trust", "Firefox"]), 0)
+        rules = cli.RuleStore().list_rules()
+        self.assertEqual(rules["trusted_apps"], ["firefox"])
+        self.assertEqual(rules["flagged_apps"], [])
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["rules", "flag", "Firefox"]), 0)
+        rules = cli.RuleStore().list_rules()
+        self.assertEqual(rules["trusted_apps"], [])
+        self.assertEqual(rules["flagged_apps"], ["firefox"])
+
+    def test_rules_keyword_subcommands(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "trust-keyword", "DeepWork"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Trusted keyword: deepwork", out.getvalue())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["rules", "flag-keyword", "DeepWork"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Flagged keyword: deepwork", out.getvalue())
+
+        rules = cli.RuleStore().list_rules()
+        self.assertEqual(rules["trusted_keywords"], [])
+        self.assertEqual(rules["flagged_keywords"], ["deepwork"])
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["rules", "trust-keyword", "DeepWork"]), 0)
+        rules = cli.RuleStore().list_rules()
+        self.assertEqual(rules["trusted_keywords"], ["deepwork"])
+        self.assertEqual(rules["flagged_keywords"], [])
+
+        for action in ("trust-keyword", "flag-keyword"):
+            with self.subTest(action=action):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = cli.main(["rules", action, "   "])
+                self.assertEqual(rc, 1)
+                self.assertIn("must not be empty", err.getvalue())
+
 
 class TestSummary(_CliTempStateMixin, unittest.TestCase):
     def _write_records(self, path, records):
@@ -1020,7 +1352,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("Focus summary (last 1 day, 3 samples):", text)
-        self.assertIn("Focus rate:       66.7%", text)
+        self.assertIn("Focus rate:       60.0%", text)
         self.assertIn("Focused time:     3s", text)
         self.assertIn("Off-task time:    2s", text)
         self.assertIn("Longest streak:   3s", text)
@@ -1043,7 +1375,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("Focus summary (last 7 days, 2 samples):", text)
-        self.assertIn("Focus rate:       50.0%", text)
+        self.assertIn("Focus rate:       83.3%", text)
         self.assertIn("Top distractions: steam (1s)", text)
         self.assertNotIn("vlc", text)
 
@@ -1071,7 +1403,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(data["samples"], 3)
         self.assertEqual(data["on_task_samples"], 2)
         self.assertEqual(data["off_task_samples"], 1)
-        self.assertEqual(data["focus_pct"], 66.7)
+        self.assertEqual(data["focus_pct"], 60.0)
         self.assertEqual(data["alerts"], 1)
         self.assertEqual(data["top_distractions"], [["firefox", 1]])
         self.assertEqual(data["top_apps"], [["code", 2], ["firefox", 1]])
@@ -1084,6 +1416,23 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
                     rc = cli.main(["summary", "--days", val])
                 self.assertEqual(rc, 1)
                 self.assertIn("--days", err.getvalue())
+
+    def test_summary_empty_or_nonexistent_explicit_file_returns_1(self):
+        missing = os.path.join(self._tmpdir.name, "missing.jsonl")
+        cli._ensure_dirs()
+        cases = (
+            ("", "--file must not be empty"),
+            ("   ", "--file must not be empty"),
+            (missing, "log file not found"),
+            (self.state_dir, "not a file"),
+        )
+        for path_arg, expected_msg in cases:
+            with self.subTest(path_arg=path_arg):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = cli.main(["summary", "--file", path_arg])
+                self.assertEqual(rc, 1)
+                self.assertIn(expected_msg, err.getvalue())
 
 
 if __name__ == "__main__":

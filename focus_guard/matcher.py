@@ -28,6 +28,10 @@ _DOCS_APPS = (
     "libreoffice", "soffice.bin", "obsidian", "gedit", "mousepad",
     "notion", "typora",
 )
+_READER_APPS = ("evince", "okular", "zathura", "calibre", "mupdf")
+_READING_APPS = _READER_APPS + ("obsidian",) + _BROWSER_APPS
+_STUDY_APPS = _READER_APPS + ("anki",) + _DOCS_APPS + _BROWSER_APPS
+_RESEARCH_APPS = _READER_APPS + _DOCS_APPS + _BROWSER_APPS
 _ANTIGRAVITY_APPS = ("agy", "antigravity")
 
 APP_ALIASES = {
@@ -44,6 +48,9 @@ APP_ALIASES = {
     "docs": _DOCS_APPS,
     "writing": _DOCS_APPS,
     "notes": _DOCS_APPS,
+    "reading": _READING_APPS,
+    "studying": _STUDY_APPS,
+    "research": _RESEARCH_APPS,
     "antigravity": _ANTIGRAVITY_APPS,
 }
 
@@ -140,6 +147,8 @@ class RuleStore:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self._rules, f, indent=2, sort_keys=True)
                 f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_path, self.path)
         except Exception:
             if os.path.exists(tmp_path):
@@ -209,6 +218,8 @@ class Evaluator:
     @staticmethod
     def _normalize_app(name):
         """Normalize app/process names by folding case and separators (-, _, .)."""
+        if not isinstance(name, str) or not name:
+            return ""
         return _SEP_RE.sub(" ", name.strip().lower()).strip()
 
     @classmethod
@@ -233,10 +244,15 @@ class Evaluator:
 
     @staticmethod
     def _keyword_in_text(kw, combined_text, combined_tokens):
-        kw_tokens = tokenize(kw)
-        if len(kw_tokens) == 1 and kw_tokens[0] == kw:
-            return kw in combined_tokens
-        return kw in combined_text
+        if kw is None:
+            return False
+        norm_kw = str(kw).strip().lower()
+        if not norm_kw:
+            return False
+        kw_tokens = tokenize(norm_kw)
+        if len(kw_tokens) == 1 and kw_tokens[0] == norm_kw:
+            return norm_kw in combined_tokens
+        return norm_kw in combined_text
 
     def evaluate(self, task, sample, rules=None):
         """Evaluate sample against task and optional RuleStore/rule dict."""
@@ -253,35 +269,30 @@ class Evaluator:
         ).lower()
         window_tokens = set(tokenize(combined_text))
 
-        # 2) User RuleStore precedence
-        if rules is not None:
-            rule_dict = (
-                rules.list_rules() if hasattr(rules, "list_rules") else rules
-            )
-            for app in rule_dict.get("flagged_apps", ()):
-                if self._app_matches(app, app_names):
-                    return self._result(
-                        False, 0.0, f"Flagged app: {app}", "user_rule"
-                    )
-            for app in rule_dict.get("trusted_apps", ()):
-                if self._app_matches(app, app_names):
-                    return self._result(
-                        True, 1.0, f"Trusted app: {app}", "user_rule"
-                    )
-            for kw in rule_dict.get("flagged_keywords", ()):
-                if self._keyword_in_text(kw, combined_text, window_tokens):
-                    return self._result(
-                        False, 0.0, f"Flagged keyword: {kw}", "user_rule"
-                    )
-            for kw in rule_dict.get("trusted_keywords", ()):
-                if self._keyword_in_text(kw, combined_text, window_tokens):
-                    return self._result(
-                        True, 1.0, f"Trusted keyword: {kw}", "user_rule"
-                    )
+        rule_dict = (
+            (rules.list_rules() if hasattr(rules, "list_rules") else rules)
+            if rules is not None
+            else {}
+        )
+        trusted_keywords = rule_dict.get("trusted_keywords", ()) or ()
 
-        # 3) Built-in distraction keywords (unless explicitly part of the goal)
+        # 2) Flagged user rules (apps and keywords) take highest precedence
+        for app in rule_dict.get("flagged_apps", ()) or ():
+            if self._app_matches(app, app_names):
+                return self._result(
+                    False, 0.0, f"Flagged app: {app}", "user_rule"
+                )
+        for kw in rule_dict.get("flagged_keywords", ()) or ():
+            if self._keyword_in_text(kw, combined_text, window_tokens):
+                return self._result(
+                    False, 0.0, f"Flagged keyword: {kw}", "user_rule"
+                )
+
+        # 3) Built-in distraction keywords (unless explicitly in goal or trusted_keywords)
         for kw in DISTRACTION_KEYWORDS:
-            if kw in task.keywords:
+            if kw in task.keywords or any(
+                self._keyword_in_text(tk, kw, {kw}) for tk in trusted_keywords
+            ):
                 continue
             if kw in window_tokens:
                 return self._result(
@@ -291,19 +302,37 @@ class Evaluator:
                     "builtin_distraction",
                 )
 
-        # 4) Goal intent match (exact token, prefix >= 3, or APP_ALIASES)
+        # 4) Trusted user rules (apps and keywords)
+        for app in rule_dict.get("trusted_apps", ()) or ():
+            if self._app_matches(app, app_names):
+                return self._result(
+                    True, 1.0, f"Trusted app: {app}", "user_rule"
+                )
+        for kw in trusted_keywords:
+            if self._keyword_in_text(kw, combined_text, window_tokens):
+                return self._result(
+                    True, 1.0, f"Trusted keyword: {kw}", "user_rule"
+                )
+
+        # 5) Goal intent match (exact token, prefix >= 4, or APP_ALIASES)
+        sorted_window_tokens = sorted(window_tokens)
         for kw in task.tokens:
             if kw in window_tokens:
                 return self._result(
                     True, 1.0, f"Matched goal keyword '{kw}'", "goal_match"
                 )
-            if len(kw) >= 3 and any(wt.startswith(kw) for wt in window_tokens):
-                return self._result(
-                    True,
-                    1.0,
-                    f"Matched goal keyword prefix '{kw}'",
-                    "goal_match",
+            if len(kw) >= 4:
+                matched_tok = next(
+                    (wt for wt in sorted_window_tokens if wt.startswith(kw)),
+                    None,
                 )
+                if matched_tok is not None:
+                    return self._result(
+                        True,
+                        1.0,
+                        f"Matched goal keyword '{kw}' via '{matched_tok}'",
+                        "goal_match",
+                    )
             aliases = APP_ALIASES.get(kw)
             if aliases and any(self._app_matches(alias, app_names) for alias in aliases):
                 matched_app = proc or cls
@@ -314,7 +343,7 @@ class Evaluator:
                     "goal_match",
                 )
 
-        # 5) No match
+        # 6) No match
         label = (
             (sample.get("title") or "").strip()
             or (sample.get("proc") or "").strip()
@@ -381,7 +410,9 @@ class DriftModel:
         self._ring.append((t, off_task))
         while self._ring and (t - self._ring[0][0]) > int(4 * self.tau * 1000):
             self._ring.pop(0)
-        if len(self._ring) > self.maxlen:
+        if self.maxlen <= 0:
+            self._ring = []
+        elif len(self._ring) > self.maxlen:
             self._ring = self._ring[-self.maxlen:]
         return self._D
 

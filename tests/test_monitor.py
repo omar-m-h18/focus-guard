@@ -271,6 +271,109 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(r2["info"]["state"], "on_task")
         self.assertTrue(r2["state_changed"])
 
+    def test_repeat_alert_not_dropped_after_skip_or_repeat_interval(self):
+        mon = self._make_monitor(task="coding python", grace_sec=15.0)
+        mon.detector.repeat_sec = 10.0
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+        own_sample = _sample(pid=os.getpid())
+
+        # Enter strayed -> first alert sets prev_alert=True
+        mon.step(off_sample, now_mono=0.0)
+        first = mon.step(off_sample, now_mono=15.0)
+        self.assertTrue(first["trigger_alert"])
+        self.assertTrue(mon.prev_alert)
+
+        # Skip on self_window resets prev_alert without losing detector state
+        self.assertEqual(mon.step(own_sample, now_mono=18.0), {"kind": "self_window"})
+        self.assertFalse(mon.prev_alert)
+
+        # Repeat alert at t=25.0 (10s after t=15.0) still fires
+        repeat = mon.step(off_sample, now_mono=25.0)
+        self.assertTrue(repeat["info"]["alert"])
+        self.assertTrue(repeat["trigger_alert"])
+
+        # Keep polling within grace_sec, then trigger 2x-backed-off repeat at t=45.0
+        mon.step(off_sample, now_mono=35.0)
+        repeat2 = mon.step(off_sample, now_mono=45.0)
+        self.assertTrue(repeat2["info"]["alert"])
+        self.assertTrue(repeat2["trigger_alert"])
+
+    def test_cancel_snooze_resets_detector_off_task_window(self):
+        mon = self._make_monitor(task="coding python", grace_sec=20.0)
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+
+        # Accumulate 10s off-task before snoozing
+        mon.step(off_sample, now_mono=100.0)
+        pre = mon.step(off_sample, now_mono=110.0)
+        self.assertEqual(pre["info"]["off_task_sec"], 10.0)
+
+        # Snooze for 60s, then cancel early after 15s (still within grace_sec gap)
+        mon.start_snooze(60.0, now_mono=110.0)
+        self.assertEqual(
+            mon.step(off_sample, now_mono=120.0),
+            {"kind": "snoozed", "remaining_sec": 50.0},
+        )
+        mon.cancel_snooze()
+
+        # Resuming after cancel_snooze starts a fresh grace period (off_task_sec == 0.0)
+        res = mon.step(off_sample, now_mono=125.0)
+        self.assertEqual(res["info"]["state"], "on_task")
+        self.assertEqual(res["info"]["off_task_sec"], 0.0)
+        self.assertFalse(res["trigger_alert"])
+
+    def test_idle_and_no_window_reset_detector_across_short_pauses(self):
+        mon = self._make_monitor(task="coding python", grace_sec=60.0)
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+        idle_sample = _sample(
+            title="YouTube",
+            proc="firefox",
+            cls="firefox",
+            idle_ms=IDLE_THRESHOLD_MS + 1,
+        )
+
+        # 20s off-task, then 35s idle (< grace_sec=60s)
+        mon.step(off_sample, now_mono=100.0)
+        r_pre = mon.step(off_sample, now_mono=120.0)
+        self.assertEqual(r_pre["info"]["off_task_sec"], 20.0)
+
+        self.assertEqual(
+            mon.step(idle_sample, now_mono=155.0),
+            {"kind": "idle", "snooze_resumed": False},
+        )
+
+        # After idle ends, off_task_sec restarts from 0.0
+        r_after_idle = mon.step(off_sample, now_mono=156.0)
+        self.assertEqual(r_after_idle["info"]["state"], "on_task")
+        self.assertEqual(r_after_idle["info"]["off_task_sec"], 0.0)
+
+        # 20s off-task, then no_window pause (< grace_sec=60s)
+        r_pre2 = mon.step(off_sample, now_mono=176.0)
+        self.assertEqual(r_pre2["info"]["off_task_sec"], 20.0)
+        self.assertEqual(
+            mon.step({"win_id": "0x0"}, now_mono=190.0),
+            {"kind": "no_window", "snooze_resumed": False},
+        )
+
+        # After window returns, off_task_sec restarts from 0.0
+        r_after_nowin = mon.step(off_sample, now_mono=191.0)
+        self.assertEqual(r_after_nowin["info"]["state"], "on_task")
+        self.assertEqual(r_after_nowin["info"]["off_task_sec"], 0.0)
+
+    def test_reset_detector_preserves_recover_samples_and_repeat_sec(self):
+        mon = self._make_monitor(task="coding python", grace_sec=12.0)
+        mon.detector.recover_samples = 4
+        mon.detector.repeat_sec = 45.0
+
+        mon.set_task("writing docs")
+        self.assertEqual(mon.detector.grace_sec, 12.0)
+        self.assertEqual(mon.detector.recover_samples, 4)
+        self.assertEqual(mon.detector.repeat_sec, 45.0)
+
+        mon.cancel_snooze()
+        self.assertEqual(mon.detector.grace_sec, 12.0)
+        self.assertEqual(mon.detector.recover_samples, 4)
+        self.assertEqual(mon.detector.repeat_sec, 45.0)
+
 
 if __name__ == "__main__":
     unittest.main()

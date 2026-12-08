@@ -9,8 +9,10 @@ Requires: python3-gi (Gtk 3), and an X display. Run:
 """
 
 import argparse
+import math
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -32,6 +34,7 @@ from .notifier import bell, notify, notify_actionable  # noqa: E402
 
 MAX_ITEMS = 50
 SNOOZE_SEC = 300
+SNOOZE_CHOICES = (120, 300, 900)
 GRACE_CHOICES = (15, 30, 45, 60)
 GOAL_PRESETS = (
     ("Coding", "python code terminal"),
@@ -39,11 +42,11 @@ GOAL_PRESETS = (
     ("Studying", "studying reading research"),
     ("Terminal", "terminal shell cli"),
 )
-_HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused")
+_HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed")
 _CSS = b"""
 .fg-card {
-    background-color: alpha(@theme_fg_color, 0.03);
-    border: 1px solid alpha(@theme_fg_color, 0.14);
+    background-color: @theme_base_color;
+    border: 1px solid @borders;
     border-radius: 8px;
     padding: 14px;
 }
@@ -69,8 +72,30 @@ _CSS = b"""
     background-color: alpha(@theme_fg_color, 0.12);
     color: @theme_fg_color;
 }
+.fg-snoozed {
+    background-color: rgba(9, 105, 218, 0.16);
+    color: #0969da;
+    border: 1px solid rgba(9, 105, 218, 0.35);
+}
 .fg-muted {
-    color: alpha(@theme_fg_color, 0.72);
+    color: alpha(@theme_fg_color, 0.80);
+}
+.fg-why {
+    font-size: 1.05em;
+    font-weight: 500;
+}
+.fg-meta {
+    font-size: 0.9em;
+    font-variant-numeric: tabular-nums;
+}
+.fg-mono {
+    font-family: monospace;
+}
+progressbar.fg-grace-bar progress {
+    background-color: #d4a72c;
+}
+progressbar.fg-strayed-bar progress {
+    background-color: #cf222e;
 }
 .fg-alert-banner {
     background-color: #cf222e;
@@ -147,6 +172,11 @@ class App:
         self.sound = bool(sound)
         self.notify_enabled = bool(notify_enabled)
         self._paused = False
+        self._updating_pause_btn = False
+        self._active_task_text = self.task_keywords
+        self._goal_dirty = False
+        self._compact = False
+        self._updating_compact_btn = False
         self.items = deque(maxlen=MAX_ITEMS)
         self._stopped = False
         self._collecting = False
@@ -155,14 +185,15 @@ class App:
         self._alert_q = queue.Queue()
         self._last_sample = None
         self._last_title = None
-        self._last_hero_state = "ON TASK"
-        self._last_why_text = "Why: Checking your active window…"
+        self._last_hero_state = "READY"
+        self._last_why_text = "Why: Waiting for active window…"
         self._last_window_text = "Window: -"
         self._focused_sec = 0.0
         self._off_sec = 0.0
         self._alert_count = 0
         self._last_eval_ts = None
         self._last_log_key = None
+        self._tray_show_item = None
         self._tray_pause_item = None
         self._tray_snooze_item = None
 
@@ -171,19 +202,25 @@ class App:
 
         win = Gtk.Window()
         self.win = win
-        self._set_title_state("On task")
-        win.set_default_size(760, 500)
+        self._set_title_state("Ready")
+        win.set_icon_name("preferences-system-time")
+        win.set_default_size(620, -1)
 
         accel = Gtk.AccelGroup()
         win.add_accel_group(accel)
         for spec, cb in (
             ("<Control>q", self._on_destroy),
             ("<Control>l", lambda *_: self.task_entry.grab_focus() or True),
+            ("<Control>p", self._accel_toggle_pause),
+            ("<Control>b", self._accel_toggle_break),
+            ("<Control>m", self._accel_toggle_compact),
+            ("Escape", self._accel_escape_hide),
         ):
             key, mods = Gtk.accelerator_parse(spec)
             accel.connect(key, mods, Gtk.AccelFlags.VISIBLE, cb)
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._vbox = vbox
         vbox.set_border_width(12)
         win.add(vbox)
 
@@ -198,7 +235,7 @@ class App:
         )
         self.task_entry.set_tooltip_text(
             "Describe your current goal in plain English. "
-            "Press Enter to apply, or Escape to revert."
+            "Press Enter to apply, or Escape to revert (Ctrl+L to focus)."
         )
         _set_accessible(
             self.task_entry,
@@ -207,19 +244,33 @@ class App:
         )
         task_lbl.set_mnemonic_widget(self.task_entry)
         self.task_entry.connect("activate", self._apply_task)
+        self.task_entry.connect("changed", self._on_task_entry_changed)
         self.task_entry.connect("key-press-event", self._on_task_key_press)
         hbox.pack_start(self.task_entry, True, True, 0)
 
         apply_btn = Gtk.Button.new_with_mnemonic("Set _Goal")
         apply_btn.set_tooltip_text(
-            "Apply the goal and reset focus drift detection"
+            "Apply the goal and reset focus drift detection (Enter)"
         )
         _set_accessible(
             apply_btn,
             description="Apply the entered goal and reset drift detection",
         )
         apply_btn.connect("clicked", self._apply_task)
+        self.apply_btn = apply_btn
         hbox.pack_start(apply_btn, False, False, 0)
+
+        self.compact_btn = Gtk.ToggleButton(label="Compact")
+        self.compact_btn.set_tooltip_text(
+            "Toggle compact corner HUD mode (Ctrl+M)"
+        )
+        _set_accessible(
+            self.compact_btn,
+            name="Compact mode",
+            description="Hide secondary rows for a compact corner HUD",
+        )
+        self.compact_btn.connect("toggled", self._on_compact_toggled)
+        hbox.pack_start(self.compact_btn, False, False, 0)
         vbox.pack_start(hbox, False, False, 0)
 
         # hero status card
@@ -228,14 +279,22 @@ class App:
         _add_style_class(hero_frame, "fg-card")
         hero_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         hero_frame.add(hero_box)
+        hero_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.hero_icon = Gtk.Image.new_from_icon_name(
+            "media-playback-pause", Gtk.IconSize.LARGE_TOOLBAR
+        )
+        hero_header.pack_start(self.hero_icon, False, False, 0)
         self.hero_state = Gtk.Label(label=self._last_hero_state)
         self.hero_state.set_xalign(0.0)
+        self.hero_state.set_halign(Gtk.Align.START)
         self.hero_state.set_selectable(True)
+        self.hero_state.set_can_focus(False)
         _add_style_class(self.hero_state, "fg-badge")
-        self._set_hero_style("fg-on")
+        self._set_hero_style("fg-paused")
         _set_accessible(self.hero_state, name="Current focus status")
         self.status = self.hero_state
-        hero_box.pack_start(self.hero_state, False, False, 0)
+        hero_header.pack_start(self.hero_state, False, False, 0)
+        hero_box.pack_start(hero_header, False, False, 0)
 
         self.grace_bar = Gtk.ProgressBar()
         self.grace_bar.set_show_text(True)
@@ -244,10 +303,24 @@ class App:
         _set_accessible(self.grace_bar, name="Grace countdown")
         hero_box.pack_start(self.grace_bar, False, False, 0)
 
+        # persistent drift alert banner anchored to hero card (hidden unless strayed)
+        self.alert_banner = Gtk.Label(label="")
+        self.alert_banner.set_xalign(0.0)
+        self.alert_banner.set_line_wrap(True)
+        self.alert_banner.set_selectable(True)
+        self.alert_banner.set_can_focus(False)
+        self.alert_banner.set_no_show_all(True)
+        self.alert_banner.hide()
+        _add_style_class(self.alert_banner, "fg-alert-banner")
+        _set_accessible(self.alert_banner, name="Drift alert banner")
+        hero_box.pack_start(self.alert_banner, False, False, 0)
+
         self.why_label = Gtk.Label(label=self._last_why_text)
         self.why_label.set_xalign(0.0)
         self.why_label.set_line_wrap(True)
         self.why_label.set_selectable(True)
+        self.why_label.set_can_focus(False)
+        _add_style_class(self.why_label, "fg-why")
         _set_accessible(self.why_label, name="Focus explanation")
         hero_box.pack_start(self.why_label, False, False, 0)
 
@@ -255,6 +328,7 @@ class App:
         self.window_label.set_xalign(0.0)
         self.window_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.window_label.set_selectable(True)
+        self.window_label.set_can_focus(False)
         _add_style_class(self.window_label, "fg-muted")
         _set_accessible(self.window_label, name="Active window")
         hero_box.pack_start(self.window_label, False, False, 0)
@@ -262,6 +336,7 @@ class App:
         self.session_label = Gtk.Label(label=self._format_session_text())
         self.session_label.set_xalign(0.0)
         _add_style_class(self.session_label, "fg-muted")
+        _add_style_class(self.session_label, "fg-meta")
         _set_accessible(self.session_label, name="Session summary")
         hero_box.pack_start(self.session_label, False, False, 0)
         vbox.pack_start(hero_frame, False, False, 0)
@@ -270,7 +345,7 @@ class App:
         ctrl_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.pause_btn = Gtk.ToggleButton.new_with_mnemonic("_Pause monitoring")
         self.pause_btn.set_tooltip_text(
-            "Pause or resume window sampling and drift detection"
+            "Pause or resume window sampling and drift detection (Ctrl+P)"
         )
         _set_accessible(
             self.pause_btn,
@@ -282,7 +357,7 @@ class App:
 
         self.snooze_btn = Gtk.Button.new_with_mnemonic("_Break 5m")
         self.snooze_btn.set_tooltip_text(
-            "Pause monitoring for 5 minutes with automatic resume"
+            "Pause monitoring for 5 minutes with automatic resume (Ctrl+B)"
         )
         _set_accessible(
             self.snooze_btn,
@@ -290,6 +365,26 @@ class App:
         )
         self.snooze_btn.connect("clicked", self._on_snooze_clicked)
         ctrl_box.pack_start(self.snooze_btn, False, False, 0)
+
+        self.snooze_combo = Gtk.ComboBoxText()
+        default_snooze_idx = 1
+        for i, sec in enumerate(SNOOZE_CHOICES):
+            self.snooze_combo.append_text(f"{sec // 60}m")
+            if sec == SNOOZE_SEC:
+                default_snooze_idx = i
+        self.snooze_combo.set_active(default_snooze_idx)
+        self.snooze_combo.set_tooltip_text("Break duration")
+        _set_accessible(
+            self.snooze_combo,
+            name="Break duration",
+            description="Choose break duration before auto-resume",
+        )
+        self.snooze_combo.connect("changed", self._on_snooze_duration_changed)
+        ctrl_box.pack_start(self.snooze_combo, False, False, 0)
+
+        ctrl_box.pack_start(
+            Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 2
+        )
 
         self.trust_btn = Gtk.Button.new_with_mnemonic("_Trust this app")
         self.trust_btn.set_tooltip_text(
@@ -316,6 +411,7 @@ class App:
         vbox.pack_start(ctrl_box, False, False, 0)
 
         fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.fb_row = fb_row
         summary_btn = Gtk.Button.new_with_mnemonic("Daily summar_y…")
         summary_btn.set_tooltip_text(
             "View today's and 7-day focus summary"
@@ -408,6 +504,7 @@ class App:
 
         # starter goal presets for first-time users (compact secondary bar)
         preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.preset_row = preset_row
         preset_lbl = Gtk.Label(label="Quick start:")
         _add_style_class(preset_lbl, "fg-muted")
         preset_row.pack_start(preset_lbl, False, False, 0)
@@ -428,19 +525,10 @@ class App:
         self.feedback.set_xalign(0.0)
         self.feedback.set_line_wrap(True)
         self.feedback.set_selectable(True)
+        self.feedback.set_can_focus(False)
         _set_accessible(self.feedback, name="Task feedback")
         vbox.pack_start(self.feedback, False, False, 0)
-
-        # persistent drift alert banner (hidden unless strayed)
-        self.alert_banner = Gtk.Label(label="")
-        self.alert_banner.set_xalign(0.0)
-        self.alert_banner.set_line_wrap(True)
-        self.alert_banner.set_selectable(True)
-        self.alert_banner.set_no_show_all(True)
-        self.alert_banner.hide()
-        _add_style_class(self.alert_banner, "fg-alert-banner")
-        _set_accessible(self.alert_banner, name="Drift alert banner")
-        vbox.pack_start(self.alert_banner, False, False, 0)
+        self._sync_goal_dirty_state()
 
         # collapsible activity log (TextView inside ScrolledWindow inside Expander)
         self.text = Gtk.TextView()
@@ -458,10 +546,13 @@ class App:
         self.scw = Gtk.ScrolledWindow()
         self.scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scw.set_shadow_type(Gtk.ShadowType.IN)
+        if hasattr(self.scw, "set_min_content_height"):
+            self.scw.set_min_content_height(140)
         self.scw.add(self.text)
 
         self.expander = Gtk.Expander.new_with_mnemonic("Recent _activity")
         self.expander.set_expanded(False)
+        self.expander.connect("notify::expanded", self._on_expander_toggled)
         _set_accessible(
             self.expander,
             name="Recent activity",
@@ -482,7 +573,7 @@ class App:
         clear_row.pack_end(clear_btn, False, False, 0)
         exp_box.pack_start(clear_row, False, False, 0)
         self.expander.add(exp_box)
-        vbox.pack_start(self.expander, True, True, 0)
+        vbox.pack_start(self.expander, False, False, 0)
 
         # background worker threads (single collector owns signals' X11 handle;
         # alert worker keeps notify-send / paplay off the GTK main loop)
@@ -495,7 +586,9 @@ class App:
 
         # schedule periodic sampling (clamp so the timeout is never 0)
         interval = max(interval, 0.2)
-        GLib.timeout_add(int(interval * 1000), self._sample_cb)
+        self._sample_timeout_id = GLib.timeout_add(
+            int(interval * 1000), self._sample_cb
+        )
 
         self._tray = (
             self._init_tray() if Gdk.Screen.get_default() is not None else None
@@ -594,11 +687,15 @@ class App:
             quit_item.connect("activate", self._on_destroy)
             menu.append(quit_item)
 
+            self._tray_show_item = show_item
             self._tray_pause_item = pause_item
             self._tray_snooze_item = snooze_item
             self._update_tray_labels()
             menu.show_all()
         except Exception:
+            self._tray_show_item = None
+            self._tray_pause_item = None
+            self._tray_snooze_item = None
             return None
 
         try:
@@ -645,6 +742,9 @@ class App:
                 "menu": menu,
             }
         except Exception:
+            self._tray_show_item = None
+            self._tray_pause_item = None
+            self._tray_snooze_item = None
             return None
 
     def _update_tray(self, tooltip, icon_name="appointment-soon"):
@@ -668,15 +768,26 @@ class App:
             icon.set_tooltip_text(tooltip)
 
     def _update_tray_labels(self):
-        """Sync tray menu item labels with current pause and break state."""
+        """Sync tray menu item labels with current visibility, pause, and break state."""
+        if self._tray_show_item is not None:
+            visible = True
+            if hasattr(self, "win") and hasattr(self.win, "get_visible"):
+                visible = bool(self.win.get_visible())
+            self._tray_show_item.set_label(
+                "Hide Window" if visible else "Show Window"
+            )
         if self._tray_pause_item is not None:
             self._tray_pause_item.set_label(
                 "Resume monitoring" if self._paused else "Pause monitoring"
             )
+        snoozed = self.monitor.snooze_remaining() > 0
+        if hasattr(self, "snooze_btn"):
+            self.snooze_btn.set_label(
+                "End _Break" if snoozed else self._break_btn_label()
+            )
         if self._tray_snooze_item is not None:
-            snoozed = self.monitor.snooze_remaining() > 0
             self._tray_snooze_item.set_label(
-                "End Break" if snoozed else "Break 5m"
+                "End Break" if snoozed else self._tray_break_label()
             )
 
     def _cleanup_tray(self):
@@ -691,33 +802,114 @@ class App:
             if hasattr(ind, "set_status") and "indicator_passive" in self._tray:
                 ind.set_status(self._tray["indicator_passive"])
         self._tray = None
+        self._tray_show_item = None
         self._tray_pause_item = None
         self._tray_snooze_item = None
+
+    def _hide_to_tray(self):
+        """Hide the main window to the tray and inform the user."""
+        self.win.hide()
+        self.feedback.set_label("Minimized to tray — Focus Guard is still monitoring")
+        self._update_tray_labels()
+
+    def _show_window(self):
+        """Restore and present the main window from the tray."""
+        self.win.show_all()
+        if hasattr(self.win, "deiconify"):
+            self.win.deiconify()
+        self.win.present()
+        if hasattr(self.win, "present_with_time"):
+            self.win.present_with_time(getattr(Gdk, "CURRENT_TIME", 0))
+        self._update_tray_labels()
 
     def _toggle_window_visibility(self, *_args):
         """Toggle main window visibility from the tray menu or icon click."""
         if self.win.get_visible():
-            self.win.hide()
+            self._hide_to_tray()
         else:
-            self.win.show_all()
-            self.win.present()
+            self._show_window()
+
+    def _set_pause_btn_active(self, active):
+        """Programmatically set pause_btn state without triggering duplicate toggled work."""
+        self._updating_pause_btn = True
+        try:
+            self.pause_btn.set_active(bool(active))
+        finally:
+            self._updating_pause_btn = False
 
     def _tray_toggle_pause(self, *_args):
         """Toggle the Pause monitoring button from the tray menu."""
         target = not self._paused
-        self.pause_btn.set_active(target)
+        self._set_pause_btn_active(target)
         if self._paused != target:
             self._on_pause_toggled(self.pause_btn)
+
+    def _accel_toggle_pause(self, *_args):
+        self._tray_toggle_pause()
+        return True
+
+    def _accel_toggle_break(self, *_args):
+        self._on_snooze_clicked()
+        return True
+
+    def _accel_toggle_compact(self, *_args):
+        target = not self._compact
+        self._updating_compact_btn = True
+        try:
+            self.compact_btn.set_active(target)
+        finally:
+            self._updating_compact_btn = False
+        if self._compact != target:
+            self._on_compact_toggled(self.compact_btn)
+        return True
+
+    def _on_compact_toggled(self, btn):
+        if self._updating_compact_btn:
+            return
+        compact = bool(btn.get_active())
+        self._compact = compact
+        for widget in (self.preset_row, self.fb_row, self.expander):
+            if compact:
+                widget.hide()
+            else:
+                widget.show()
+
+    def _on_expander_toggled(self, exp, _param=None):
+        expanded = bool(exp.get_expanded())
+        if hasattr(self._vbox, "set_child_packing"):
+            self._vbox.set_child_packing(
+                exp, expanded, expanded, 0, Gtk.PackType.START
+            )
+
+    def _accel_escape_hide(self, *_args):
+        if self._tray is not None:
+            self._hide_to_tray()
+            return True
+        return False
 
     def _on_delete_event(self, *_args):
         """Hide to tray on window close when a tray icon is active."""
         if self._tray is not None:
-            self.win.hide()
+            self._hide_to_tray()
             return True
         return False
 
     def _on_destroy(self, *_args):
+        if self._stopped:
+            return True
         self._stopped = True
+        timeout_id = getattr(self, "_sample_timeout_id", None)
+        if timeout_id is not None:
+            self._sample_timeout_id = None
+            try:
+                if (
+                    not isinstance(timeout_id, int)
+                    or GLib.MainContext.default().find_source_by_id(timeout_id)
+                    is not None
+                ):
+                    GLib.source_remove(timeout_id)
+            except Exception:
+                pass
         for q in (self._collect_q, self._alert_q):
             while True:
                 try:
@@ -729,8 +921,17 @@ class App:
             except queue.Full:
                 pass
         self._cleanup_tray()
-        self.monitor.mark_stopped()
-        Gtk.main_quit()
+        try:
+            self.monitor.mark_stopped()
+        except Exception:
+            pass
+        if getattr(self, "win", None) is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        if Gtk.main_level() > 0:
+            Gtk.main_quit()
         return True
 
     def _apply_css(self):
@@ -755,24 +956,60 @@ class App:
         if cls_name:
             ctx.add_class(cls_name)
 
+    def _set_grace_bar_style(self, cls_name):
+        ctx_fn = getattr(self.grace_bar, "get_style_context", None)
+        if ctx_fn is None:
+            return
+        ctx = ctx_fn()
+        if ctx is None:
+            return
+        for name in ("fg-grace-bar", "fg-strayed-bar"):
+            ctx.remove_class(name)
+        if cls_name:
+            ctx.add_class(cls_name)
+
+    @staticmethod
+    def _format_duration(sec):
+        sec = max(0, int(sec))
+        if sec < 60:
+            return f"{sec}s"
+        return f"{sec // 60}m"
+
     def _format_session_text(self):
-        focused_m = int(self._focused_sec // 60)
-        off_m = int(self._off_sec // 60)
+        focused_str = self._format_duration(self._focused_sec)
+        off_str = self._format_duration(self._off_sec)
         alert_word = "alert" if self._alert_count == 1 else "alerts"
         return (
-            f"Session: {focused_m}m focused · {off_m}m off-task"
+            f"Session: {focused_str} focused · {off_str} off-task"
             f" · {self._alert_count} {alert_word}"
         )
 
     def _update_session_label(self):
         self.session_label.set_label(self._format_session_text())
 
+    @staticmethod
+    def _truncate_app_name(name, max_len=18):
+        if len(name) <= max_len:
+            return name
+        return name[: max_len - 1] + "…"
+
     def _update_app_buttons(self):
         app_name = self._current_app_name()
         has_app = bool(app_name)
         if has_app:
-            self.trust_btn.set_label(f'_Trust "{app_name}"')
-            self.flag_btn.set_label(f'_Flag "{app_name}"')
+            display = self._truncate_app_name(app_name)
+            all_rules = self.rules.list_rules()
+            low = app_name.lower()
+            is_trusted = low in {r.lower() for r in all_rules.get("trusted_apps", ())}
+            is_flagged = low in {r.lower() for r in all_rules.get("flagged_apps", ())}
+            if is_trusted:
+                self.trust_btn.set_label(f'_Trust "{display}" (Trusted ✓)')
+            else:
+                self.trust_btn.set_label(f'_Trust "{display}"')
+            if is_flagged:
+                self.flag_btn.set_label(f'_Flag "{display}" (Flagged)')
+            else:
+                self.flag_btn.set_label(f'_Flag "{display}"')
         else:
             self.trust_btn.set_label("_Trust this app")
             self.flag_btn.set_label("_Flag as distraction")
@@ -818,10 +1055,19 @@ class App:
         show_grace=False,
         grace_frac=0.0,
         grace_text="",
+        hero_icon_name=None,
     ):
         """Apply synchronized status, banner, grace bar, title, and tray state."""
         self._set_hero_state(hero_text)
         self._set_hero_style(badge_cls)
+        icon_name = hero_icon_name or {
+            "fg-on": "emblem-default",
+            "fg-grace": "dialog-warning",
+            "fg-strayed": "dialog-error",
+            "fg-paused": "media-playback-pause",
+            "fg-snoozed": "appointment-soon",
+        }.get(badge_cls, "appointment-soon")
+        self.hero_icon.set_from_icon_name(icon_name, Gtk.IconSize.LARGE_TOOLBAR)
         self._set_why(why_text)
         self._set_title_state(title_state)
         if show_banner:
@@ -847,6 +1093,8 @@ class App:
 
     # -- UI handlers -------------------------------------------------
     def _on_pause_toggled(self, btn):
+        if self._updating_pause_btn:
+            return
         if btn.get_active():
             self._paused = True
             self._last_eval_ts = None
@@ -866,23 +1114,80 @@ class App:
             self._last_eval_ts = None
             btn.set_label("_Pause monitoring")
             self._generation += 1
-            self._apply_visual_state(
-                hero_text="ON TASK",
-                why_text="Monitoring resumed",
-                title_state="On task",
-                badge_cls="fg-on",
-                tray_icon="appointment-soon",
-                tray_tip="Focus Guard — On task",
-                show_banner=False,
-                show_grace=False,
-            )
+            rem = self.monitor.snooze_remaining()
+            if rem > 0:
+                mins = max(1, int((rem + 59) // 60))
+                self.snooze_btn.set_label("End _Break")
+                self._apply_visual_state(
+                    hero_text="SNOOZED",
+                    why_text=f"On break ({mins}m left)",
+                    title_state="Snoozed",
+                    badge_cls="fg-snoozed",
+                    tray_icon="appointment-soon",
+                    tray_tip=f"Focus Guard — Snoozed ({mins}m)",
+                    show_banner=False,
+                    show_grace=False,
+                    hero_icon_name="appointment-soon",
+                )
+            else:
+                self.snooze_btn.set_label(self._break_btn_label())
+                self._apply_visual_state(
+                    hero_text="ON TASK",
+                    why_text="Monitoring resumed",
+                    title_state="On task",
+                    badge_cls="fg-on",
+                    tray_icon="appointment-soon",
+                    tray_tip="Focus Guard — On task",
+                    show_banner=False,
+                    show_grace=False,
+                )
+
+    def _selected_snooze_sec(self):
+        """Return the currently selected break duration in seconds."""
+        if hasattr(self, "snooze_combo"):
+            text = (self.snooze_combo.get_active_text() or "").strip()
+            if text.endswith("m"):
+                try:
+                    mins = int(text[:-1])
+                    if mins > 0:
+                        return mins * 60
+                except ValueError:
+                    pass
+        return SNOOZE_SEC
+
+    def _break_btn_label(self):
+        mins = max(1, int(round(self._selected_snooze_sec() / 60)))
+        return f"_Break {mins}m"
+
+    def _tray_break_label(self):
+        mins = max(1, int(round(self._selected_snooze_sec() / 60)))
+        return f"Break {mins}m"
+
+    def _on_snooze_duration_changed(self, _combo):
+        if self.monitor.snooze_remaining() <= 0:
+            self.snooze_btn.set_label(self._break_btn_label())
+            self._update_tray_labels()
+
+    def _start_snooze(self):
+        """Start a break without cancelling an already-active one."""
+        if self._stopped:
+            return False
+        if self.monitor.snooze_remaining() > 0:
+            return False
+        self._on_snooze_clicked()
+        return False
 
     def _on_snooze_clicked(self, *_args):
-        """Start or cancel an auto-resuming 5-minute break."""
+        """Start or cancel an auto-resuming break."""
         if self.monitor.snooze_remaining() > 0:
             self.monitor.cancel_snooze()
+            if self._paused:
+                self._paused = False
+                if self.pause_btn.get_active():
+                    self._set_pause_btn_active(False)
+                self.pause_btn.set_label("_Pause monitoring")
             self._last_eval_ts = None
-            self.snooze_btn.set_label("_Break 5m")
+            self.snooze_btn.set_label(self._break_btn_label())
             self.feedback.set_label("Break ended — monitoring resumed")
             self._apply_visual_state(
                 hero_text="ON TASK",
@@ -895,26 +1200,29 @@ class App:
                 show_grace=False,
             )
         else:
+            dur_sec = self._selected_snooze_sec()
+            mins = max(1, int(round(dur_sec / 60)))
+            self.monitor.start_snooze(dur_sec)
             if self._paused:
                 self._paused = False
                 if self.pause_btn.get_active():
-                    self.pause_btn.set_active(False)
+                    self._set_pause_btn_active(False)
                 self.pause_btn.set_label("_Pause monitoring")
-            self.monitor.start_snooze(SNOOZE_SEC)
             self._last_eval_ts = None
             self.snooze_btn.set_label("End _Break")
             self.feedback.set_label(
-                "Break started (5m) — monitoring will auto-resume"
+                f"Break started ({mins}m) — monitoring will auto-resume"
             )
             self._apply_visual_state(
-                hero_text="SNOOZED (5m 00s)",
-                why_text="On a 5-minute break — auto-resumes automatically",
+                hero_text=f"SNOOZED ({mins}m 00s)",
+                why_text=f"On a {mins}-minute break — auto-resumes automatically",
                 title_state="Snoozed",
-                badge_cls="fg-paused",
-                tray_icon="media-playback-pause",
-                tray_tip="Focus Guard — Snoozed (5m 00s)",
+                badge_cls="fg-snoozed",
+                tray_icon="appointment-soon",
+                tray_tip=f"Focus Guard — Snoozed ({mins}m 00s)",
                 show_banner=False,
                 show_grace=False,
+                hero_icon_name="appointment-soon",
             )
 
     def _on_notify_toggled(self, btn):
@@ -938,9 +1246,31 @@ class App:
         self._refresh_list()
         self.feedback.set_label("History cleared")
 
+    def _sync_goal_dirty_state(self):
+        current = self.task_entry.get_text().strip()
+        dirty = bool(current) and current != self._active_task_text
+        self.apply_btn.set_sensitive(dirty)
+        ctx_fn = getattr(self.apply_btn, "get_style_context", None)
+        ctx = ctx_fn() if ctx_fn is not None else None
+        if ctx is not None:
+            if dirty:
+                ctx.add_class("suggested-action")
+            else:
+                ctx.remove_class("suggested-action")
+        if dirty:
+            self._goal_dirty = True
+            self.feedback.set_label("Unsaved goal — press Enter to apply")
+        elif self._goal_dirty:
+            self._goal_dirty = False
+            self.feedback.set_label("")
+
+    def _on_task_entry_changed(self, *_args):
+        self._sync_goal_dirty_state()
+
     def _on_task_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
             self.task_entry.set_text(self.task_keywords)
+            self._sync_goal_dirty_state()
             self.feedback.set_label("Edits reverted")
             return True
         return False
@@ -962,39 +1292,71 @@ class App:
         except ValueError:
             self.feedback.set_label("Please enter what you're working on")
             return
+        self._active_task_text = self.task_keywords
+        self._sync_goal_dirty_state()
         self._generation += 1
-        self.items.clear()
         self._last_log_key = None
-        self._focused_sec = 0.0
-        self._off_sec = 0.0
-        self._alert_count = 0
         self._last_eval_ts = None
         self._update_session_label()
-        self._refresh_list()
-        self._apply_visual_state(
-            hero_text="ON TASK",
-            why_text="Goal updated; waiting for next sample",
-            title_state="On task",
-            badge_cls="fg-on",
-            tray_icon="appointment-soon",
-            tray_tip="Focus Guard — On task",
-            show_banner=False,
-            show_grace=False,
-        )
+        if self._paused:
+            self._apply_visual_state(
+                hero_text="PAUSED",
+                why_text="Goal updated; monitoring paused",
+                title_state="Paused",
+                badge_cls="fg-paused",
+                tray_icon="media-playback-pause",
+                tray_tip="Focus Guard — Paused",
+                show_banner=False,
+                show_grace=False,
+            )
+        else:
+            rem = self.monitor.snooze_remaining()
+            if rem > 0:
+                mins = max(1, int((rem + 59) // 60))
+                self._apply_visual_state(
+                    hero_text="SNOOZED",
+                    why_text=f"Goal updated; on break ({mins}m left)",
+                    title_state="Snoozed",
+                    badge_cls="fg-snoozed",
+                    tray_icon="appointment-soon",
+                    tray_tip=f"Focus Guard — Snoozed ({mins}m)",
+                    show_banner=False,
+                    show_grace=False,
+                    hero_icon_name="appointment-soon",
+                )
+            else:
+                self._apply_visual_state(
+                    hero_text="ON TASK",
+                    why_text="Goal updated; waiting for next sample",
+                    title_state="On task",
+                    badge_cls="fg-on",
+                    tray_icon="appointment-soon",
+                    tray_tip="Focus Guard — On task",
+                    show_banner=False,
+                    show_grace=False,
+                )
         self._update_app_buttons()
         self.feedback.set_label(
             f"Goal set — matching: {', '.join(self.task.tokens)}"
         )
 
-    def _on_trust_app(self, *_args):
-        app_name = self._current_app_name()
+    def _on_trust_app(self, *args):
+        if self._stopped:
+            return False
+        app_name = (
+            args[0]
+            if args and isinstance(args[0], str) and args[0]
+            else self._current_app_name()
+        )
         if not app_name:
             self.feedback.set_label("No active app to trust")
-            return
+            return False
         self.rules.remove_rule("flagged_apps", app_name)
         self.rules.trust_app(app_name)
         self.feedback.set_label(f"Trusted app '{app_name}'")
+        self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
+        return False
 
     def _on_flag_app(self, *_args):
         app_name = self._current_app_name()
@@ -1004,22 +1366,26 @@ class App:
         self.rules.remove_rule("trusted_apps", app_name)
         self.rules.flag_app(app_name)
         self.feedback.set_label(f"Flagged app '{app_name}' as distraction")
+        self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
 
     def _on_manage_rules(self, *_args):
         dialog = Gtk.Dialog(
             title="Manage Rules",
             transient_for=self.win,
-            flags=0,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
         )
-        dialog.set_default_size(420, 320)
+        dialog.set_default_size(460, 360)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         content = dialog.get_content_area()
-        content.set_spacing(6)
+        content.set_spacing(8)
         content.set_border_width(10)
 
+        scw = Gtk.ScrolledWindow()
+        scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         rules_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        content.pack_start(rules_box, True, True, 0)
+        scw.add(rules_box)
+        content.pack_start(scw, True, True, 0)
 
         kind_labels = (
             ("trusted_apps", "Trusted app"),
@@ -1049,7 +1415,10 @@ class App:
                             self.rules.remove_rule(k, v),
                             self.feedback.set_label(f"Removed rule: {v}"),
                             rebuild(),
-                            self._reevaluate_last_sample(reset_to_on_task=True),
+                            self._update_app_buttons(),
+                            self._reevaluate_last_sample(
+                                reset_to_on_task=k.startswith("flagged_")
+                            ),
                         ),
                     )
                     row.pack_start(lbl, True, True, 0)
@@ -1061,10 +1430,58 @@ class App:
                 rules_box.pack_start(empty_lbl, False, False, 0)
             rules_box.show_all()
 
+        add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        kind_combo = Gtk.ComboBoxText()
+        for _key, action_label in (
+            ("trusted_apps", "Trust app"),
+            ("flagged_apps", "Flag app"),
+            ("trusted_keywords", "Trust keyword"),
+            ("flagged_keywords", "Flag keyword"),
+        ):
+            kind_combo.append_text(action_label)
+        kind_combo.set_active(0)
+        rule_entry = Gtk.Entry()
+        rule_entry.set_placeholder_text("App name or keyword…")
+        add_btn = Gtk.Button(label="Add rule")
+
+        def on_add_rule(*_btn_args):
+            val = rule_entry.get_text().strip()
+            idx = kind_combo.get_active()
+            if not val or idx < 0 or idx >= len(kind_labels):
+                return
+            kind_key, _prefix = kind_labels[idx]
+            if kind_key == "trusted_apps":
+                self.rules.remove_rule("flagged_apps", val)
+                self.rules.trust_app(val)
+            elif kind_key == "flagged_apps":
+                self.rules.remove_rule("trusted_apps", val)
+                self.rules.flag_app(val)
+            elif kind_key == "trusted_keywords":
+                self.rules.remove_rule("flagged_keywords", val)
+                self.rules.trust_keyword(val)
+            elif kind_key == "flagged_keywords":
+                self.rules.remove_rule("trusted_keywords", val)
+                self.rules.flag_keyword(val)
+            rule_entry.set_text("")
+            self.feedback.set_label(f"Added rule: {val}")
+            rebuild()
+            self._update_app_buttons()
+            self._reevaluate_last_sample(
+                reset_to_on_task=kind_key.startswith("trusted_")
+            )
+
+        add_btn.connect("clicked", on_add_rule)
+        rule_entry.connect("activate", on_add_rule)
+        add_row.pack_start(kind_combo, False, False, 0)
+        add_row.pack_start(rule_entry, True, True, 0)
+        add_row.pack_start(add_btn, False, False, 0)
+        content.pack_start(add_row, False, False, 0)
+
         rebuild()
         dialog.show_all()
         dialog.run()
-        dialog.destroy()
+        if not self._stopped:
+            dialog.destroy()
 
     def _on_show_summary(self, *_args):
         records = summary.read_log_records(log_file=self.monitor._log_file)
@@ -1074,7 +1491,7 @@ class App:
         dialog = Gtk.Dialog(
             title="Focus Summary",
             transient_for=self.win,
-            flags=0,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
         )
         dialog.set_default_size(460, 320)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
@@ -1082,6 +1499,9 @@ class App:
         content.set_spacing(10)
         content.set_border_width(12)
 
+        scw = Gtk.ScrolledWindow()
+        scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        summary_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for text in (
             summary.format_summary(day_rep),
             summary.format_summary(week_rep),
@@ -1090,11 +1510,16 @@ class App:
             lbl.set_xalign(0.0)
             lbl.set_line_wrap(True)
             lbl.set_selectable(True)
-            content.pack_start(lbl, False, False, 0)
+            lbl.set_can_focus(False)
+            _add_style_class(lbl, "fg-mono")
+            summary_box.pack_start(lbl, False, False, 0)
+        scw.add(summary_box)
+        content.pack_start(scw, True, True, 0)
 
         dialog.show_all()
         dialog.run()
-        dialog.destroy()
+        if not self._stopped:
+            dialog.destroy()
 
     # -- background workers -------------------------------------------
     def _collector_loop(self):
@@ -1120,11 +1545,15 @@ class App:
             item = self._alert_q.get()
             if item is None or self._stopped:
                 break
-            if len(item) == 4:
+            if len(item) == 5:
+                msg, notify_enabled, sound_enabled, urgency, alert_app = item
+            elif len(item) == 4:
                 msg, notify_enabled, sound_enabled, urgency = item
+                alert_app = None
             else:
                 msg, notify_enabled, sound_enabled = item
                 urgency = "normal"
+                alert_app = None
             errors = []
             for enabled, fn, err_msg in (
                 (
@@ -1132,8 +1561,10 @@ class App:
                     lambda: notify_actionable(
                         "focus-guard",
                         msg,
-                        on_trust=lambda: GLib.idle_add(self._on_trust_app),
-                        on_snooze=lambda: GLib.idle_add(self._on_snooze_clicked),
+                        on_trust=lambda app=alert_app: GLib.idle_add(
+                            self._on_trust_app, app
+                        ),
+                        on_snooze=lambda: GLib.idle_add(self._start_snooze),
                         urgency=urgency,
                     ),
                     "Desktop notification unavailable",
@@ -1153,6 +1584,8 @@ class App:
 
     # -- sampling -----------------------------------------------------
     def _reevaluate_last_sample(self, reset_to_on_task=False):
+        if self._paused or self.monitor.snooze_remaining() > 0:
+            return
         if not self._last_sample or not signals.has_active_window(self._last_sample):
             return
         now_mono = time.monotonic()
@@ -1199,6 +1632,7 @@ class App:
                         self.notify_enabled,
                         self.sound,
                         info.get("urgency", "normal"),
+                        sample.get("proc") or sample.get("cls") or "",
                     )
                 )
             except queue.Full:
@@ -1214,6 +1648,8 @@ class App:
 
         if phase == "strayed":
             state_word = "DISTRACTED"
+            recovering = bool(info.get("on_task") or info.get("recovering"))
+            self._set_grace_bar_style("fg-strayed-bar")
             self._apply_visual_state(
                 hero_text="DISTRACTED",
                 why_text=res["reason"],
@@ -1224,15 +1660,16 @@ class App:
                 show_banner=True,
                 banner_text="ALERT: Strayed from '%s' — %s"
                 % (self.task_keywords, res["reason"]),
-                show_grace=True,
+                show_grace=recovering,
                 grace_frac=1.0,
-                grace_text=f"Off-task {int(off_sec)}s (alert triggered)",
+                grace_text="Back on task — confirming…" if recovering else "",
             )
         elif phase == "grace":
             state_word = "OFF TASK"
             frac = min(1.0, off_sec / grace_sec) if grace_sec > 0 else 1.0
+            self._set_grace_bar_style("fg-grace-bar")
             self._apply_visual_state(
-                hero_text=f"OFF TASK ({int(off_sec)}s / {int(round(grace_sec))}s)",
+                hero_text="OFF TASK",
                 why_text=res["reason"],
                 title_state=f"Off task ({int(off_sec)}s)",
                 badge_cls="fg-grace",
@@ -1288,22 +1725,39 @@ class App:
         if kind == "self_window":
             return False
         if outcome.get("snooze_resumed"):
-            self.snooze_btn.set_label("_Break 5m")
+            self.snooze_btn.set_label(self._break_btn_label())
             self.feedback.set_label("Break ended — monitoring resumed")
+            if self.notify_enabled:
+                try:
+                    self._alert_q.put_nowait(
+                        (
+                            "Break ended — Focus Guard resumed",
+                            True,
+                            False,
+                            "low",
+                        )
+                    )
+                except queue.Full:
+                    pass
         if kind == "snoozed":
             remaining = max(0, int(round(outcome.get("remaining_sec", 0.0))))
             mins, secs = divmod(remaining, 60)
             hero = f"SNOOZED ({mins}m {secs:02d}s)"
+            break_mins = max(1, int(round(self._selected_snooze_sec() / 60)))
             self._last_eval_ts = None
             self._apply_visual_state(
                 hero_text=hero,
-                why_text="On a 5-minute break — monitoring auto-resumes when timer ends",
+                why_text=(
+                    f"On a {break_mins}-minute break — monitoring auto-resumes"
+                    " when timer ends"
+                ),
                 title_state="Snoozed",
-                badge_cls="fg-paused",
-                tray_icon="media-playback-pause",
+                badge_cls="fg-snoozed",
+                tray_icon="appointment-soon",
                 tray_tip=f"Focus Guard — {hero}",
                 show_banner=False,
                 show_grace=False,
+                hero_icon_name="appointment-soon",
             )
             return False
         if kind == "no_window":
@@ -1311,9 +1765,19 @@ class App:
             self._last_eval_ts = None
             self._set_window("Window: (none)")
             self._update_app_buttons()
+            if (
+                shutil.which("xprop") is None
+                or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+            ):
+                why_text = (
+                    "X11 active window unavailable — Wayland is unsupported"
+                    " or x11-utils (xprop) is missing"
+                )
+            else:
+                why_text = "No active window detected"
             self._apply_visual_state(
                 hero_text="NO ACTIVE WINDOW",
-                why_text="No active window detected",
+                why_text=why_text,
                 title_state="No active window",
                 badge_cls="fg-paused",
                 tray_icon="media-playback-pause",
@@ -1394,6 +1858,12 @@ def main(argv=None):
         help="Disable desktop notifications when an alert fires",
     )
     args = p.parse_args(argv)
+    if not math.isfinite(args.interval) or args.interval <= 0:
+        print(
+            "focus-guard-gui: --interval must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 1
     if not Task(args.task).tokens:
         print(
             "focus-guard-gui: --task must contain at least one keyword",
@@ -1408,6 +1878,12 @@ def main(argv=None):
         )
         return 1
     try:
+        if not Gtk.init_check([])[0]:
+            print(
+                "focus-guard-gui: cannot open display (GTK initialization failed)",
+                file=sys.stderr,
+            )
+            return 1
         _set_app_metadata()
         App(
             args.task,

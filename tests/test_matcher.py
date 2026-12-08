@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from focus_guard.matcher import (
     APP_ALIASES,
@@ -150,6 +151,13 @@ class TestDriftModel(unittest.TestCase):
         self.assertEqual(len(model._ring), 5)
         self.assertEqual([t for t, _ in model._ring], [5000, 6000, 7000, 8000, 9000])
 
+    def test_maxlen_zero_and_negative_clears_ring(self):
+        for maxlen in (0, -3):
+            model = DriftModel(tau=1000.0, maxlen=maxlen)
+            model.observe(0, 1.0)
+            model.observe(1000, 0.5)
+            self.assertEqual(model._ring, [])
+
 
 class TestRuleStore(unittest.TestCase):
     def test_missing_and_invalid_json_handled_gracefully(self):
@@ -201,6 +209,17 @@ class TestRuleStore(unittest.TestCase):
                 reloaded2.list_rules()["trusted_apps"], ["xfce4-terminal"]
             )
 
+    def test_save_calls_fsync(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            with mock.patch(
+                "focus_guard.matcher.os.fsync", wraps=os.fsync
+            ) as mock_fsync:
+                store.trust_app("firefox")
+            self.assertEqual(mock_fsync.call_count, 1)
+            self.assertIsInstance(mock_fsync.call_args[0][0], int)
+
 
 class TestEvaluator(unittest.TestCase):
     def setUp(self):
@@ -229,6 +248,26 @@ class TestEvaluator(unittest.TestCase):
         res = self.ev.evaluate(task, {"proc": "python3", "title": "script"})
         self.assertTrue(res["on_task"])
         self.assertEqual(res["matched_by"], "goal_match")
+        self.assertEqual(res["reason"], "Matched goal keyword 'python' via 'python3'")
+
+        # Short (< 4 char) goal keywords must not prefix-match unrelated words
+        for short_kw, unrelated in (
+            ("app", "apple"),
+            ("bug", "buggy"),
+            ("run", "running"),
+        ):
+            res_short = self.ev.evaluate(
+                Task(short_kw), {"proc": "editor", "title": unrelated}
+            )
+            self.assertFalse(res_short["on_task"])
+            self.assertEqual(res_short["matched_by"], "no_match")
+
+        # Exact match still works for short keywords
+        res_exact = self.ev.evaluate(
+            Task("app"), {"proc": "editor", "title": "Build app"}
+        )
+        self.assertTrue(res_exact["on_task"])
+        self.assertEqual(res_exact["reason"], "Matched goal keyword 'app'")
 
     def test_app_aliases(self):
         task = Task("terminal")
@@ -255,6 +294,31 @@ class TestEvaluator(unittest.TestCase):
                 )
                 self.assertTrue(res["on_task"])
                 self.assertEqual(res["matched_by"], "goal_match")
+
+        for goal_word in ("reading", "studying", "research"):
+            for proc in (
+                "evince",
+                "okular",
+                "zathura",
+                "calibre",
+                "obsidian",
+                "firefox",
+                "chromium",
+                "google-chrome",
+            ):
+                res = self.ev.evaluate(
+                    Task(goal_word),
+                    {"proc": proc, "cls": proc, "title": "Paper"},
+                )
+                self.assertTrue(res["on_task"], f"{goal_word} failed for {proc}")
+                self.assertEqual(res["matched_by"], "goal_match")
+
+        res_anki = self.ev.evaluate(
+            Task("studying"),
+            {"proc": "anki", "cls": "Anki", "title": "Deck"},
+        )
+        self.assertTrue(res_anki["on_task"])
+        self.assertEqual(res_anki["matched_by"], "goal_match")
 
         res_agy = self.ev.evaluate(
             Task("antigravity"),
@@ -322,15 +386,62 @@ class TestEvaluator(unittest.TestCase):
             self.assertFalse(res["on_task"])
             self.assertEqual(res["matched_by"], "user_rule")
 
-            # Trusted app overrides built-in distraction
+            # Trusted app does NOT disable built-in distraction detection
             store.trust_app("firefox")
             res_yt = self.ev.evaluate(
                 Task("python"),
                 {"proc": "firefox", "title": "YouTube"},
                 rules=store,
             )
-            self.assertTrue(res_yt["on_task"])
-            self.assertEqual(res_yt["matched_by"], "user_rule")
+            self.assertFalse(res_yt["on_task"])
+            self.assertEqual(res_yt["matched_by"], "builtin_distraction")
+
+            # Trusted app still works when no distraction or flagged keyword matches
+            res_trusted_docs = self.ev.evaluate(
+                Task("rust"),
+                {"proc": "firefox", "title": "Example Docs"},
+                rules=store,
+            )
+            self.assertTrue(res_trusted_docs["on_task"])
+            self.assertEqual(res_trusted_docs["matched_by"], "user_rule")
+
+            # Flagged keyword takes precedence over trusted app
+            store.flag_keyword("hackernews")
+            res_flagged_kw = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox", "title": "HackerNews Frontpage"},
+                rules=store,
+            )
+            self.assertFalse(res_flagged_kw["on_task"])
+            self.assertEqual(res_flagged_kw["matched_by"], "user_rule")
+
+            # Built-in distraction is exempted when in task.keywords
+            res_goal_yt = self.ev.evaluate(
+                Task("watch youtube tutorial"),
+                {"proc": "firefox", "title": "YouTube"},
+                rules=store,
+            )
+            self.assertTrue(res_goal_yt["on_task"])
+
+            # Built-in distraction is exempted when in trusted_keywords
+            store.trust_keyword("youtube")
+            res_trusted_yt = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox", "title": "YouTube"},
+                rules=store,
+            )
+            self.assertTrue(res_trusted_yt["on_task"])
+            self.assertEqual(res_trusted_yt["matched_by"], "user_rule")
+
+            # Flagged keyword still overrides trusted_keyword
+            store.flag_keyword("youtube")
+            res_flagged_yt = self.ev.evaluate(
+                Task("python"),
+                {"proc": "firefox", "title": "YouTube"},
+                rules=store,
+            )
+            self.assertFalse(res_flagged_yt["on_task"])
+            self.assertEqual(res_flagged_yt["matched_by"], "user_rule")
 
             # Flagged app takes precedence over trusted app
             store.flag_app("firefox")
@@ -350,6 +461,35 @@ class TestEvaluator(unittest.TestCase):
         self.assertFalse(res["on_task"])
         self.assertEqual(res["score"], 0.0)
         self.assertEqual(res["matched_by"], "no_match")
+
+    def test_keyword_in_text_normalizes_and_rejects_empty(self):
+        text = "watching youtube video"
+        tokens = {"watching", "youtube", "video"}
+        self.assertFalse(Evaluator._keyword_in_text(None, text, tokens))
+        self.assertFalse(Evaluator._keyword_in_text("", text, tokens))
+        self.assertFalse(Evaluator._keyword_in_text("   ", text, tokens))
+        self.assertTrue(Evaluator._keyword_in_text("  YouTube  ", text, tokens))
+
+        res = self.ev.evaluate(
+            Task("python"),
+            {"proc": "firefox", "title": "YouTube"},
+            rules={"flagged_keywords": [None, "", "   ", "  YouTube  "]},
+        )
+        self.assertFalse(res["on_task"])
+        self.assertEqual(res["matched_by"], "user_rule")
+
+    def test_normalize_app_guards_none_and_non_string(self):
+        self.assertEqual(Evaluator._normalize_app(None), "")
+        self.assertEqual(Evaluator._normalize_app(123), "")
+        self.assertFalse(Evaluator._app_matches(None, {"firefox"}))
+        self.assertFalse(Evaluator._app_matches(123, {"firefox"}))
+        res = self.ev.evaluate(
+            Task("python"),
+            {"proc": "python3", "title": "script"},
+            rules={"flagged_apps": [None, 123]},
+        )
+        self.assertTrue(res["on_task"])
+        self.assertEqual(res["matched_by"], "goal_match")
 
 
 if __name__ == "__main__":

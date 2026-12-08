@@ -3,11 +3,14 @@
 import os
 import shutil
 import subprocess
+import threading
 
 _BELL = "/usr/share/sounds/freedesktop/stereo/bell.oga"
 _BELL_FALLBACK = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
 _VALID_URGENCIES = ("low", "normal", "critical")
 _AUDIO_PLAYERS = ("paplay", "pw-play")
+_ACTIVE_NOTIFICATIONS = set()
+_ACTIVE_NOTIFICATIONS_LOCK = threading.Lock()
 
 
 def _run(cmd):
@@ -27,16 +30,24 @@ def notify(title, message, urgency="normal"):
     return _run(["notify-send", "-u", level, "--", title, message])
 
 
+def _on_notification_closed(notif, *_args):
+    """Release the strong reference to a closed Notify.Notification."""
+    with _ACTIVE_NOTIFICATIONS_LOCK:
+        _ACTIVE_NOTIFICATIONS.discard(notif)
+
+
 def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="normal"):
     """Send a desktop notification with optional Trust/Snooze actions; fallback to notify()."""
     level = urgency if urgency in _VALID_URGENCIES else "normal"
+    n = None
     try:
         import gi
 
         gi.require_version("Notify", "0.7")
         from gi.repository import Notify
 
-        Notify.init("focus-guard")
+        if not hasattr(Notify, "is_initted") or not Notify.is_initted():
+            Notify.init("focus-guard")
         n = Notify.Notification.new(title, message, "appointment-soon")
         if hasattr(n, "set_urgency"):
             urgency_map = {
@@ -49,9 +60,21 @@ def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="no
             n.add_action("trust", "Trust this app", lambda _n, _a: on_trust())
         if callable(on_snooze):
             n.add_action("snooze", "Snooze 5m", lambda _n, _a: on_snooze())
-        n.show()
+        has_connect = hasattr(n, "connect")
+        if has_connect:
+            n.connect("closed", _on_notification_closed)
+            with _ACTIVE_NOTIFICATIONS_LOCK:
+                _ACTIVE_NOTIFICATIONS.add(n)
+        if not n.show():
+            if has_connect:
+                with _ACTIVE_NOTIFICATIONS_LOCK:
+                    _ACTIVE_NOTIFICATIONS.discard(n)
+            return notify(title, message, urgency=level)
         return True
     except Exception:
+        if n is not None:
+            with _ACTIVE_NOTIFICATIONS_LOCK:
+                _ACTIVE_NOTIFICATIONS.discard(n)
         return notify(title, message, urgency=level)
 
 

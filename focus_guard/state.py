@@ -24,7 +24,7 @@ def _atomic_write_json(path, data):
     os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".state.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
             f.flush()
             os.fsync(f.fileno())
@@ -45,9 +45,10 @@ def acquire_lock(lock_path=None):
     """
     path = lock_path or DEFAULT_LOCK_FILE
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
-    f = open(path, "a+")
+    f = None
     try:
+        os.makedirs(parent, exist_ok=True)
+        f = open(path, "a+", encoding="utf-8")
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         f.seek(0)
         f.truncate()
@@ -55,10 +56,11 @@ def acquire_lock(lock_path=None):
         f.flush()
         return f
     except OSError:
-        try:
-            f.close()
-        except OSError:
-            pass
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
         return None
 
 
@@ -105,12 +107,12 @@ def read_state(state_file=None):
     missing, or ``(None, "invalid")`` on read/parse error or non-dict JSON.
     """
     path = state_file or DEFAULT_STATE_FILE
-    if not os.path.exists(path):
-        return None, "not_found"
     try:
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
+        return None, "not_found"
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None, "invalid"
     if not isinstance(data, dict):
         return None, "invalid"
@@ -129,12 +131,17 @@ def mark_stopped(state_file=None):
     _atomic_write_json(path, data)
 
 
-def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES):
+def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES, task=None):
     """Append a JSONL record to *log_file*, rotating to ``.1`` at *max_bytes*."""
     path = log_file or DEFAULT_LOG_FILE
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
-    if os.path.exists(path) and os.path.getsize(path) >= max_bytes:
+    if (
+        max_bytes is not None
+        and max_bytes > 0
+        and os.path.exists(path)
+        and os.path.getsize(path) >= max_bytes
+    ):
         os.replace(path, f"{path}.1")
     rec = {
         "ts": time.time(),
@@ -145,5 +152,7 @@ def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES):
         "reason": info.get("reason") or "",
         "alert": bool(info["alert"]),
     }
-    with open(path, "a") as f:
+    if task is not None:
+        rec["task"] = task
+    with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")

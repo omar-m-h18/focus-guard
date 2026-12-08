@@ -12,7 +12,14 @@ class TestHasActiveWindow(unittest.TestCase):
         self.assertFalse(signals.has_active_window({}))
         self.assertFalse(signals.has_active_window({"win_id": None}))
         self.assertFalse(signals.has_active_window({"win_id": "0x0"}))
+        self.assertFalse(signals.has_active_window({"win_id": "0x00000000"}))
+        self.assertFalse(signals.has_active_window({"win_id": "not-hex"}))
         self.assertTrue(signals.has_active_window({"win_id": "0x123"}))
+        self.assertFalse(signals.has_active_window({"win_id": 0}))
+        self.assertFalse(signals.has_active_window({"win_id": False}))
+        self.assertFalse(signals.has_active_window({"win_id": True}))
+        self.assertTrue(signals.has_active_window({"win_id": 0x123}))
+        self.assertTrue(signals.has_active_window({"win_id": 1}))
 
 
 class TestQuoted(unittest.TestCase):
@@ -20,6 +27,8 @@ class TestQuoted(unittest.TestCase):
         self.assertEqual(signals._quoted('"Firefox"'), "Firefox")
         self.assertEqual(signals._quoted('"first", "second"'), "first")
         self.assertEqual(signals._quoted('""'), "")
+        self.assertEqual(signals._quoted(r'"Foo \"Bar\" Baz"'), 'Foo "Bar" Baz')
+        self.assertEqual(signals._quoted(r'"C:\\path\\file"'), r"C:\path\file")
         self.assertIsNone(signals._quoted("unquoted"))
         self.assertIsNone(signals._quoted(""))
         self.assertIsNone(signals._quoted(None))
@@ -272,6 +281,16 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(sample2["win_id"], "0x1")
         self.assertEqual(sample2["pid"], 10)
         self.assertIsNone(sample2["proc"])
+
+    def test_collect_unescapes_wm_class_quotes_and_backslashes(self):
+        props = {
+            "WM_CLASS": r'"Inst", "My \"App\" \\ Class"',
+        }
+        with patch("focus_guard.signals.active_window", return_value=("0x1", props)), \
+             patch("focus_guard.signals.idle_ms", return_value=None):
+            sample = signals.collect()
+
+        self.assertEqual(sample["cls"], 'My "App" \\ Class')
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 _URL_RE = re.compile(r"https?://\S+")
-_QUOTED_RE = re.compile(r'"([^"]*)"')
+_QUOTED_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
 _x11 = None
 _xss = None
@@ -128,12 +128,25 @@ def active_window():
 
 def has_active_window(sample):
     wid = (sample or {}).get("win_id")
-    return wid is not None and wid != "0x0"
+    if not wid:
+        return False
+    if isinstance(wid, int) and not isinstance(wid, bool):
+        return wid != 0
+    try:
+        return int(wid, 16) != 0
+    except (ValueError, TypeError):
+        return False
+
+
+def _unescape_quoted(value):
+    return value.replace('\\"', '"').replace("\\\\", "\\")
 
 
 def _quoted(value):
     m = _QUOTED_RE.search(value or "")
-    return m.group(1) if m else None
+    if not m:
+        return None
+    return _unescape_quoted(m.group(1))
 
 
 def proc_info(pid):
@@ -196,7 +209,7 @@ def collect():
         sample["title"] = _quoted(props.get("_NET_WM_NAME")) or _quoted(props.get("WM_NAME"))
         wm_class = props.get("WM_CLASS")
         if wm_class:
-            parts = _QUOTED_RE.findall(wm_class)
+            parts = [_unescape_quoted(p) for p in _QUOTED_RE.findall(wm_class)]
             sample["cls"] = parts[1] if len(parts) > 1 else (parts[0] if parts else None)
         pid = props.get("_NET_WM_PID")
         if pid and pid.isdigit():

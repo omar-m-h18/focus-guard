@@ -51,6 +51,10 @@ class _FakeWidget:
         self.tooltip_text = None
         self.connected = []
         self.grab_focus_calls = 0
+        self.can_focus = True
+        self.halign = None
+        self.visible = True
+        self.no_show_all = False
 
     def get_accessible(self):
         return self._accessible
@@ -67,6 +71,44 @@ class _FakeWidget:
     def grab_focus(self):
         self.grab_focus_calls += 1
 
+    def set_can_focus(self, can_focus):
+        self.can_focus = bool(can_focus)
+
+    def set_halign(self, halign):
+        self.halign = halign
+
+    def show(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def set_visible(self, visible):
+        self.visible = bool(visible)
+
+    def get_visible(self):
+        return self.visible
+
+    def set_no_show_all(self, no_show_all):
+        self.no_show_all = bool(no_show_all)
+
+
+class _FakeSeparator(_FakeWidget):
+    def __init__(self, orientation=None):
+        super().__init__()
+        self.orientation = orientation
+
+
+class _FakeImage(_FakeWidget):
+    def __init__(self, icon_name=None, size=None):
+        super().__init__()
+        self.icon_name = icon_name
+        self.icon_size = size
+
+    def set_from_icon_name(self, icon_name, size):
+        self.icon_name = icon_name
+        self.icon_size = size
+
 
 class _FakeFrame(_FakeWidget):
     def __init__(self):
@@ -79,6 +121,9 @@ class _FakeFrame(_FakeWidget):
 
     def set_shadow_type(self, shadow_type):
         self.shadow_type = shadow_type
+
+    def set_min_content_height(self, height):
+        self.min_content_height = height
 
 
 class _FakeProgressBar(_FakeWidget):
@@ -124,6 +169,7 @@ class _FakeBox(_FakeWidget):
         self.spacing = spacing
         self.border_width = 0
         self.children = []
+        self.child_packing = {}
         self.shown = False
 
     def set_border_width(self, width):
@@ -134,9 +180,14 @@ class _FakeBox(_FakeWidget):
 
     def pack_start(self, child, expand=True, fill=True, padding=0):
         self.children.append(child)
+        self.child_packing[id(child)] = (expand, fill, padding)
 
     def pack_end(self, child, expand=True, fill=True, padding=0):
         self.children.append(child)
+        self.child_packing[id(child)] = (expand, fill, padding)
+
+    def set_child_packing(self, child, expand, fill, padding, _pack_type):
+        self.child_packing[id(child)] = (expand, fill, padding)
 
     def get_children(self):
         return list(self.children)
@@ -390,6 +441,7 @@ class _FakeScrolledWindow:
         self.hscrollbar_policy = None
         self.vscrollbar_policy = None
         self.shadow_type = None
+        self.min_content_height = None
         self._vadj = gui.Gtk.Adjustment(
             value=0.0,
             lower=0.0,
@@ -408,6 +460,9 @@ class _FakeScrolledWindow:
 
     def set_shadow_type(self, shadow_type):
         self.shadow_type = shadow_type
+
+    def set_min_content_height(self, height):
+        self.min_content_height = height
 
     def get_vadjustment(self):
         return self._vadj
@@ -516,6 +571,7 @@ class _HeadlessGuiMixin:
         created_accels = []
         created_menus = []
         created_status_icons = []
+        created_images = []
 
         def make_box(*args, **kwargs):
             box = _FakeBox(*args, **kwargs)
@@ -622,6 +678,11 @@ class _HeadlessGuiMixin:
             created_status_icons.append(icon)
             return icon
 
+        def make_image(icon_name=None, size=None):
+            img = _FakeImage(icon_name=icon_name, size=size)
+            created_images.append(img)
+            return img
+
         # Resolve GI Button subclasses before patching Gtk.Button, because
         # PyGObject inspects the parent class when lazily loading a subclass.
         _ = (
@@ -689,6 +750,10 @@ class _HeadlessGuiMixin:
         )
         status_icon_mock.new_from_icon_name.side_effect = make_status_icon
         status_icon_mock.position_menu = object()
+
+        image_mock = stack.enter_context(mock.patch.object(gui.Gtk, "Image"))
+        image_mock.side_effect = make_image
+        image_mock.new_from_icon_name.side_effect = make_image
 
         fake_indicator_cls = mock.MagicMock()
         fake_ayatana = types.SimpleNamespace(
@@ -764,6 +829,12 @@ class _HeadlessGuiMixin:
                 mock.patch.object(gui.Gtk, "MenuItem", side_effect=_FakeMenuItem)
             ),
             "StatusIcon": status_icon_mock,
+            "Image": image_mock,
+            "Separator": stack.enter_context(
+                mock.patch.object(
+                    gui.Gtk, "Separator", side_effect=_FakeSeparator
+                )
+            ),
             "AyatanaAppIndicator3": fake_ayatana,
             "accelerator_parse": stack.enter_context(
                 mock.patch.object(
@@ -775,9 +846,15 @@ class _HeadlessGuiMixin:
             "main_quit": stack.enter_context(
                 mock.patch.object(gui.Gtk, "main_quit")
             ),
+            "main_level": stack.enter_context(
+                mock.patch.object(gui.Gtk, "main_level", return_value=1)
+            ),
             "main": stack.enter_context(mock.patch.object(gui.Gtk, "main")),
             "timeout_add": stack.enter_context(
                 mock.patch.object(gui.GLib, "timeout_add")
+            ),
+            "source_remove": stack.enter_context(
+                mock.patch.object(gui.GLib, "source_remove")
             ),
             "idle_add": stack.enter_context(
                 mock.patch.object(gui.GLib, "idle_add")
@@ -798,6 +875,7 @@ class _HeadlessGuiMixin:
             "accel_groups": created_accels,
             "menus": created_menus,
             "status_icons": created_status_icons,
+            "images": created_images,
         }
 
         if not spawn_threads:
@@ -864,9 +942,10 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         set_prg.assert_called_once_with("focus-guard")
         set_app.assert_called_once_with("Focus Guard")
         win = mocks["Window"].return_value
-        win.set_default_size.assert_called_once_with(760, 500)
+        win.set_icon_name.assert_called_once_with("preferences-system-time")
+        win.set_default_size.assert_called_once_with(620, -1)
         win.resize.assert_not_called()
-        win.set_title.assert_called_with("focus-guard — On task")
+        win.set_title.assert_called_with("focus-guard — Ready")
         win.show_all.assert_called_once_with()
         self.assertEqual(app.task_entry.grab_focus_calls, 1)
         self.assertEqual(app.detector.grace_sec, 5.0)
@@ -879,7 +958,11 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         )
 
     def test_main_passes_sound_notify_and_grace_flags_to_app(self):
+        lock_obj = object()
         with (
+            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+            mock.patch.object(gui.state, "release_lock") as rel_lock,
+            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
             mock.patch.object(gui, "App") as app_cls,
             mock.patch.object(gui.Gtk, "main") as gtk_main,
             mock.patch.object(gui, "_set_app_metadata"),
@@ -897,6 +980,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 ]
             )
         self.assertEqual(rc, 0)
+        rel_lock.assert_called_once_with(lock_obj)
         app_cls.assert_called_once_with(
             "python",
             2.0,
@@ -907,12 +991,16 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         gtk_main.assert_called_once_with()
 
         with (
+            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+            mock.patch.object(gui.state, "release_lock") as rel_lock2,
+            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
             mock.patch.object(gui, "App") as app_cls,
             mock.patch.object(gui.Gtk, "main"),
             mock.patch.object(gui, "_set_app_metadata"),
         ):
             rc = gui.main(["--task", "python"])
         self.assertEqual(rc, 0)
+        rel_lock2.assert_called_once_with(lock_obj)
         app_cls.assert_called_once_with(
             "python",
             1.0,
@@ -921,8 +1009,41 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
             grace_sec=30.0,
         )
 
+    def test_main_rejects_invalid_interval_without_creating_app(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            with self.subTest(interval=bad):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(gui, "App") as app_cls,
+                    mock.patch.object(gui.Gtk, "main") as gtk_main,
+                    contextlib.redirect_stderr(err),
+                ):
+                    rc = gui.main(["--task", "python", "--interval", bad])
+                self.assertEqual(rc, 1)
+                app_cls.assert_not_called()
+                gtk_main.assert_not_called()
+                self.assertIn("--interval", err.getvalue())
+
+    def test_main_returns_1_when_gtk_init_check_fails(self):
+        lock_obj = object()
+        err = io.StringIO()
+        with (
+            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+            mock.patch.object(gui.state, "release_lock") as rel_lock,
+            mock.patch.object(gui.Gtk, "init_check", return_value=(False, [])),
+            mock.patch.object(gui, "App") as app_cls,
+            mock.patch.object(gui.Gtk, "main") as gtk_main,
+            contextlib.redirect_stderr(err),
+        ):
+            rc = gui.main(["--task", "python"])
+        self.assertEqual(rc, 1)
+        rel_lock.assert_called_once_with(lock_obj)
+        app_cls.assert_not_called()
+        gtk_main.assert_not_called()
+        self.assertIn("cannot open display", err.getvalue())
+
     def test_default_grace_sec_is_30(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
         self.assertEqual(app.grace_sec, 30.0)
         self.assertEqual(app.detector.grace_sec, 30.0)
@@ -966,17 +1087,20 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.task_entry.get_accessible().description)
 
         # Hero card labels
-        self.assertEqual(self.app.hero_state.label, "ON TASK")
+        self.assertEqual(self.app.hero_state.label, "READY")
         self.assertEqual(self.app.hero_state.xalign, 0.0)
         self.assertTrue(self.app.hero_state.selectable)
+        self.assertFalse(self.app.hero_state.can_focus)
         self.assertEqual(
             self.app.hero_state.get_accessible().name, "Current focus status"
         )
+        self.assertEqual(self.app.hero_icon.icon_name, "media-playback-pause")
 
         self.assertTrue(self.app.why_label.label.startswith("Why: "))
         self.assertEqual(self.app.why_label.xalign, 0.0)
         self.assertTrue(self.app.why_label.line_wrap)
         self.assertTrue(self.app.why_label.selectable)
+        self.assertFalse(self.app.why_label.can_focus)
         self.assertEqual(
             self.app.why_label.get_accessible().name, "Focus explanation"
         )
@@ -987,6 +1111,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
             self.app.window_label.ellipsize, gui.Pango.EllipsizeMode.END
         )
         self.assertTrue(self.app.window_label.selectable)
+        self.assertFalse(self.app.window_label.can_focus)
         self.assertEqual(
             self.app.window_label.get_accessible().name, "Active window"
         )
@@ -1021,6 +1146,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.feedback.xalign, 0.0)
         self.assertTrue(self.app.feedback.line_wrap)
         self.assertTrue(self.app.feedback.selectable)
+        self.assertFalse(self.app.feedback.can_focus)
         self.assertEqual(self.app.feedback.get_accessible().name, "Task feedback")
 
     def test_all_10_mnemonics_unique_and_alert_banner_metadata(self):
@@ -1059,7 +1185,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
         self.assertEqual(
             self.app.snooze_btn.tooltip_text,
-            "Pause monitoring for 5 minutes with automatic resume",
+            "Pause monitoring for 5 minutes with automatic resume (Ctrl+B)",
         )
         self.assertEqual(
             self.app.snooze_btn.get_accessible().description,
@@ -1093,6 +1219,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.alert_banner.xalign, 0.0)
         self.assertTrue(self.app.alert_banner.line_wrap)
         self.assertTrue(self.app.alert_banner.selectable)
+        self.assertFalse(self.app.alert_banner.can_focus)
         self.assertTrue(self.app.alert_banner.no_show_all)
         self.assertFalse(self.app.alert_banner.visible)
         self.assertEqual(
@@ -1196,8 +1323,8 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app._generation, orig_gen + 1)
         self.assertEqual(self.app.task_keywords, "python3")
         self.assertEqual(self.app.task.tokens, ["python3"])
-        self.assertEqual(len(self.app.items), 0)
-        self.assertEqual(_buf_text(self.app.text.get_buffer()), "")
+        self.assertEqual(list(self.app.items), ["stale sample"])
+        self.assertIn("stale sample", _buf_text(self.app.text.get_buffer()))
         self.assertEqual(self.app.feedback.label, "Goal set — matching: python3")
         self.assertEqual(self.app.hero_state.label, "ON TASK")
 
@@ -1442,12 +1569,13 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
         # Exactly one alert enqueued for the strayed transition.
         self.assertEqual(self.app._alert_q.qsize(), 1)
-        msg, notify_flag, sound_flag, urgency = self.app._alert_q.get_nowait()
+        msg, notify_flag, sound_flag, urgency, alert_app = self.app._alert_q.get_nowait()
         self.assertIn("python terminal", msg)
         self.assertIn("Cat Videos", msg)
         self.assertTrue(notify_flag)
         self.assertTrue(sound_flag)
         self.assertEqual(urgency, "normal")
+        self.assertEqual(alert_app, "firefox")
 
     def test_wall_clock_jump_does_not_disrupt_grace_or_session_timing(self):
         off_task = {
@@ -1474,18 +1602,18 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         ):
             wall_val["v"] = wall_jumps[0]
             self.app._on_sample(self.app._generation, off_task)
-            self.assertEqual(self.app.hero_state.label, "OFF TASK (0s / 8s)")
+            self.assertEqual(self.app.hero_state.label, "OFF TASK")
             self.assertAlmostEqual(self.app._off_sec, 0.0)
 
             wall_val["v"] = wall_jumps[1]
             self.app._on_sample(self.app._generation, off_task)
-            self.assertEqual(self.app.hero_state.label, "OFF TASK (4s / 8s)")
+            self.assertEqual(self.app.hero_state.label, "OFF TASK")
             self.assertAlmostEqual(self.app._off_sec, 4.0)
             self.assertFalse(self.app.alert_banner.visible)
 
             wall_val["v"] = wall_jumps[2]
             self.app._on_sample(self.app._generation, off_task)
-            self.assertEqual(self.app.hero_state.label, "OFF TASK (6s / 8s)")
+            self.assertEqual(self.app.hero_state.label, "OFF TASK")
             self.assertAlmostEqual(self.app._off_sec, 6.0)
             self.assertFalse(self.app.alert_banner.visible)
 
@@ -1499,11 +1627,11 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
     def test_trust_and_flag_buttons_reevaluate_immediately_and_persist(self):
         sample = {
             "win_id": "0x20",
-            "title": "Cat Videos",
+            "title": "Weather Forecast",
             "cls": "firefox",
             "proc": "firefox",
             "cwd": "/tmp",
-            "url": "https://youtube.com",
+            "url": "https://example.com",
             "idle_ms": 100,
         }
         timestamps = iter([2000.0, 2008.0, 2009.0, 2010.0, 2018.0])
@@ -1567,7 +1695,11 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(dlg.ran)
         self.assertTrue(dlg.destroyed)
 
-        rules_box = dlg.get_content_area().children[0]
+        scw = dlg.get_content_area().children[0]
+        self.assertIsInstance(scw, _FakeScrolledWindow)
+        self.assertEqual(scw.hscrollbar_policy, gui.Gtk.PolicyType.NEVER)
+        self.assertEqual(scw.vscrollbar_policy, gui.Gtk.PolicyType.AUTOMATIC)
+        rules_box = scw.child
         self.assertEqual(len(rules_box.children), 1)
         row = rules_box.children[0]
         row_label, rm_btn = row.children
@@ -1650,13 +1782,20 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         dlg = self.mocks["dialogs"][0]
         self.assertEqual(dlg.title, "Focus Summary")
         self.assertIs(dlg.transient_for, self.app.win)
-        self.assertEqual(dlg.flags, 0)
+        self.assertEqual(
+            dlg.flags,
+            gui.Gtk.DialogFlags.MODAL | gui.Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
         self.assertIn(("Close", gui.Gtk.ResponseType.CLOSE), dlg.buttons)
         self.assertTrue(dlg.shown)
         self.assertTrue(dlg.ran)
         self.assertTrue(dlg.destroyed)
 
-        labels = dlg.get_content_area().children
+        scw = dlg.get_content_area().children[0]
+        self.assertIsInstance(scw, _FakeScrolledWindow)
+        self.assertEqual(scw.hscrollbar_policy, gui.Gtk.PolicyType.NEVER)
+        self.assertEqual(scw.vscrollbar_policy, gui.Gtk.PolicyType.AUTOMATIC)
+        labels = scw.child.children
         self.assertEqual(len(labels), 2)
         for lbl in labels:
             self.assertEqual(lbl.xalign, 0.0)
@@ -1665,7 +1804,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn("last 1 day, 1 samples", labels[0].label)
         self.assertIn("100.0%", labels[0].label)
         self.assertIn("last 7 days, 2 samples", labels[1].label)
-        self.assertIn("50.0%", labels[1].label)
+        self.assertIn("83.3%", labels[1].label)
         self.assertIn("firefox (1s)", labels[1].label)
 
     def test_on_sample_skips_alert_queue_when_notify_and_sound_disabled(self):
@@ -1755,6 +1894,71 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         # Stale pre-pause generation is still dropped after resume.
         self.assertFalse(self.app._on_sample(orig_gen, sample))
         self.assertEqual(len(self.app.items), 0)
+
+    def test_apply_task_while_snoozed_preserves_snoozed_visual_state(self):
+        self.app.task_entry.set_text("rust compiler")
+        with mock.patch.object(
+            self.app.monitor, "snooze_remaining", return_value=120.0
+        ):
+            self.app._apply_task(None)
+        self.assertEqual(self.app.hero_state.label, "SNOOZED")
+        self.assertIn("fg-snoozed", self.app.hero_state.get_style_context().classes)
+
+    def test_snooze_while_paused_starts_snooze_before_untoggling_pause(self):
+        self.app._paused = True
+        self.app.pause_btn.set_active(True)
+        seen_labels = []
+        orig_set_active = self.app.pause_btn.set_active
+
+        def sync_toggle(val):
+            self.assertTrue(self.app._updating_pause_btn)
+            orig_set_active(val)
+            self.app._on_pause_toggled(self.app.pause_btn)
+            seen_labels.append(self.app.hero_state.label)
+
+        with mock.patch.object(
+            self.app.pause_btn, "set_active", side_effect=sync_toggle
+        ):
+            self.app._on_snooze_clicked()
+
+        self.assertFalse(self.app._updating_pause_btn)
+        self.assertGreater(self.app.monitor.snooze_remaining(), 0.0)
+        self.assertEqual(seen_labels, ["READY"])
+        self.assertTrue(self.app.hero_state.label.startswith("SNOOZED"))
+
+    def test_on_destroy_guards_mark_stopped_source_remove_and_main_level(self):
+        self.app._sample_timeout_id = 999999
+        self.mocks["source_remove"].reset_mock()
+        self.mocks["main_quit"].reset_mock()
+        self.mocks["main_level"].return_value = 0
+        with mock.patch.object(
+            self.app.monitor, "mark_stopped", side_effect=OSError("disk error")
+        ):
+            self.app._on_destroy()
+        self.mocks["source_remove"].assert_not_called()
+        self.app.win.destroy.assert_called_once()
+        self.mocks["main_quit"].assert_not_called()
+
+    def test_on_trust_app_stopped_guard_and_cls_fallback(self):
+        self.app._stopped = True
+        self.app._last_sample = {"win_id": "0x2", "proc": "vim", "title": "code"}
+        self.assertFalse(self.app._on_trust_app("firefox"))
+        self.assertNotIn("firefox", self.app.rules.list_rules()["trusted_apps"])
+
+        self.app._stopped = False
+        self.app.grace_sec = 0.0
+        self.app.detector.grace_sec = 0.0
+        sample = {
+            "win_id": "0x3",
+            "pid": os.getpid() + 1,
+            "title": "Reddit",
+            "cls": "Chromium",
+            "proc": "",
+            "idle_ms": 0,
+        }
+        self.app._on_sample(self.app._generation, sample)
+        item = self.app._alert_q.get_nowait()
+        self.assertEqual(item[4], "Chromium")
 
     def test_notify_and_sound_checkboxes_toggle_flags(self):
         notify_cbs = [
@@ -1926,14 +2130,15 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         }
         self.app._apply_evaluated_outcome(sample, outcome, now_mono=100.0)
         self.assertEqual(self.app._alert_q.qsize(), 1)
-        msg, notify_flag, sound_flag, urgency = self.app._alert_q.get_nowait()
+        msg, notify_flag, sound_flag, urgency, alert_app = self.app._alert_q.get_nowait()
         self.assertIn("Still off-task (2m) on firefox", msg)
         self.assertIn("Distraction detected: youtube", msg)
         self.assertTrue(notify_flag)
         self.assertEqual(sound_flag, self.app.sound)
         self.assertEqual(urgency, "critical")
+        self.assertEqual(alert_app, "firefox")
 
-        self.app._alert_q.put((msg, notify_flag, sound_flag, urgency))
+        self.app._alert_q.put((msg, notify_flag, sound_flag, urgency, alert_app))
         self.app._alert_q.put(None)
         with (
             mock.patch.object(gui, "notify_actionable", return_value=True) as notify_m,
@@ -1948,7 +2153,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         notify_m.call_args[1]["on_snooze"]()
         self.assertEqual(
             [c[0][0] for c in self.mocks["idle_add"].call_args_list],
-            [self.app._on_trust_app, self.app._on_snooze_clicked],
+            [self.app._on_trust_app, self.app._start_snooze],
         )
 
     def test_on_sample_ignores_alert_queue_full(self):
@@ -2134,7 +2339,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             self.app._on_sample(self.app._generation, off_task)
             self.app._on_sample(self.app._generation, off_task)
 
-        self.assertEqual(self.app.hero_state.label, "OFF TASK (4s / 8s)")
+        self.assertEqual(self.app.hero_state.label, "OFF TASK")
         self.assertNotIn("ON TASK", self.app.hero_state.label)
         self.assertIn("fg-grace", self.app.hero_state.get_style_context().classes)
         self.assertEqual(
@@ -2193,7 +2398,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
     def test_session_counters_accumulate_bounded_and_reset_on_apply_task(self):
         self.assertEqual(
             self.app.session_label.label,
-            "Session: 0m focused · 0m off-task · 0 alerts",
+            "Session: 0s focused · 0s off-task · 0 alerts",
         )
         self.assertEqual(self.app.session_label.xalign, 0.0)
         self.assertEqual(
@@ -2239,16 +2444,18 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             self.app._on_sample(self.app._generation, off_task)
             self.assertAlmostEqual(self.app._off_sec, 10.0)
 
-        # Reset on _apply_task
+        # Preserved on _apply_task (only _last_eval_ts is cleared)
+        items_before = list(self.app.items)
         self.app.task_entry.set_text("rust cargo")
         self.app._apply_task(None)
-        self.assertEqual(self.app._focused_sec, 0.0)
-        self.assertEqual(self.app._off_sec, 0.0)
-        self.assertEqual(self.app._alert_count, 0)
+        self.assertAlmostEqual(self.app._focused_sec, 4.0)
+        self.assertAlmostEqual(self.app._off_sec, 10.0)
+        self.assertEqual(self.app._alert_count, 1)
+        self.assertEqual(list(self.app.items), items_before)
         self.assertIsNone(self.app._last_eval_ts)
         self.assertEqual(
             self.app.session_label.label,
-            "Session: 0m focused · 0m off-task · 0 alerts",
+            "Session: 4s focused · 10s off-task · 1 alert",
         )
 
     def test_trust_and_flag_button_sensitivity_reflects_last_sample(self):
@@ -2301,7 +2508,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             self.assertFalse(self.app._on_sample(self.app._generation, sample))
             self.assertEqual(self.app.hero_state.label, "SNOOZED (0m 25s)")
             self.assertIn(
-                "fg-paused", self.app.hero_state.get_style_context().classes
+                "fg-snoozed", self.app.hero_state.get_style_context().classes
             )
             self.assertEqual(
                 self.app.why_label.label,
@@ -2314,7 +2521,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             # Once snooze expires, sample is evaluated normally and resets break button.
             self.app.snooze_btn.set_label("End _Break")
             self.assertFalse(self.app._on_sample(self.app._generation, sample))
-            self.assertEqual(self.app.hero_state.label, "OFF TASK (0s / 8s)")
+            self.assertEqual(self.app.hero_state.label, "OFF TASK")
             self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
             self.assertEqual(
                 self.app.feedback.label, "Break ended — monitoring resumed"
@@ -2334,7 +2541,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             mock.patch.object(
                 self.app.monitor,
                 "snooze_remaining",
-                side_effect=[0.0, 295.0],
+                side_effect=[0.0, 295.0, 295.0, 0.0],
             ),
             mock.patch.object(
                 self.app.monitor, "start_snooze"
@@ -2352,7 +2559,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             self.assertFalse(self.app.grace_bar.visible)
             self.assertEqual(self.app.hero_state.label, "SNOOZED (5m 00s)")
             self.assertIn(
-                "fg-paused", self.app.hero_state.get_style_context().classes
+                "fg-snoozed", self.app.hero_state.get_style_context().classes
             )
             self.assertEqual(
                 self.app.why_label.label,
@@ -2408,7 +2615,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
 class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
     def test_append_item_incremental_without_set_text_and_trims_max_items(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
         buf = app.text.get_buffer()
 
@@ -2423,7 +2630,7 @@ class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(lines, [f"item-{i}" for i in range(5, total)])
 
     def test_append_item_conditional_autoscroll(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
 
         # At bottom: value (150) + page_size (50) >= upper (200) - 24 -> scrolls.
@@ -2456,7 +2663,7 @@ class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(len(app.text.scroll_calls), 1)
 
     def test_refresh_list_rebuilds_and_clears_buffer(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
         buf = app.text.get_buffer()
 
@@ -2494,7 +2701,7 @@ class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):
 
 class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
     def test_delete_event_returns_false_without_tray_and_hides_with_tray(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
         self.assertIsNone(app._tray)
 
@@ -2508,7 +2715,7 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
         app.win.hide.assert_called_once_with()
 
     def test_toggle_window_visibility_hides_or_shows_and_presents(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
 
         app.win.get_visible.return_value = True
@@ -2541,7 +2748,7 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             [item.label for item in menu.items],
             [
-                "Show / Hide Window",
+                "Hide Window",
                 "Pause monitoring",
                 "Break 5m",
                 "Quit",
@@ -2564,6 +2771,7 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
         ind.set_icon_full.assert_called_with(
             "dialog-warning", "Focus Guard — Distracted"
         )
+        app._stopped = False
         app._on_destroy()
         ind.set_status.assert_called_with(
             mocks["AyatanaAppIndicator3"].IndicatorStatus.PASSIVE
@@ -2584,6 +2792,7 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
         app._update_tray("Focus Guard — Paused", icon_name="media-playback-pause")
         self.assertEqual(status_icon.icon_name, "media-playback-pause")
         self.assertEqual(status_icon.tooltip_text, "Focus Guard — Paused")
+        app._stopped = False
         app._on_destroy()
         self.assertFalse(status_icon.visible)
         self.assertIsNone(app._tray)
@@ -2591,7 +2800,7 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
 
 class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
     def test_on_sample_writes_state_and_log_and_on_destroy_marks_stopped(self):
-        self._enter_gtk_patches(spawn_threads=False)
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
         rules_path = self._make_rules_path()
         state_dir = os.path.dirname(rules_path)
         state_file = os.path.join(state_dir, "state.json")
@@ -2600,7 +2809,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
         app = gui.App("python terminal", 1.0, rules_path=rules_path)
         sample = {
             "win_id": 123,
-            "pid": 999999,
+            "pid": os.getpid() + 1,
             "title": "python3 - terminal",
             "cls": "xfce4-terminal",
             "proc": "python3",
@@ -2622,6 +2831,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["title"], "python3 - terminal")
 
+        app._stopped = False
         app._on_destroy()
         with open(state_file, "r") as f:
             st_after = json.load(f)
@@ -2638,6 +2848,646 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         app_cls.assert_not_called()
         self.assertIn("another instance is already running", stderr.getvalue())
+
+
+class TestBugFixes(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.app = gui.App(
+            "python coding",
+            2.0,
+            rules_path=self._make_rules_path(),
+            notify_enabled=True,
+            sound=False,
+        )
+
+    def test_end_break_while_paused_clears_paused_state(self):
+        self.app._paused = True
+        self.app.pause_btn.set_active(True)
+        with (
+            mock.patch.object(
+                self.app.monitor, "snooze_remaining", side_effect=[120.0, 0.0]
+            ),
+            mock.patch.object(self.app.monitor, "cancel_snooze"),
+        ):
+            self.app._on_snooze_clicked()
+        self.assertFalse(self.app._paused)
+        self.assertFalse(self.app.pause_btn.get_active())
+        self.assertEqual(self.app.hero_state.label, "ON TASK")
+
+    def test_apply_task_while_paused_preserves_paused_visual_state(self):
+        self.app._paused = True
+        self.app.task_entry.set_text("rust compiler")
+        self.app._apply_task(None)
+        self.assertEqual(self.app.hero_state.label, "PAUSED")
+        self.assertIn("fg-paused", self.app.hero_state.get_style_context().classes)
+
+    def test_reevaluate_last_sample_skips_when_paused_or_snoozed(self):
+        self.app._last_sample = {"win_id": "0x1", "proc": "firefox", "title": "YT"}
+        with mock.patch.object(self.app.monitor, "reevaluate") as reeval_m:
+            self.app._paused = True
+            self.app._reevaluate_last_sample()
+            reeval_m.assert_not_called()
+
+            self.app._paused = False
+            with mock.patch.object(
+                self.app.monitor, "snooze_remaining", return_value=60.0
+            ):
+                self.app._reevaluate_last_sample()
+            reeval_m.assert_not_called()
+
+    def test_resume_from_pause_while_snoozed_shows_snoozed_and_syncs_btn(self):
+        self.app._paused = True
+        self.app.pause_btn.set_active(False)
+        with mock.patch.object(
+            self.app.monitor, "snooze_remaining", return_value=120.0
+        ):
+            self.app._on_pause_toggled(self.app.pause_btn)
+        self.assertEqual(self.app.hero_state.label, "SNOOZED")
+        self.assertIn("fg-snoozed", self.app.hero_state.get_style_context().classes)
+        self.assertNotIn("fg-paused", self.app.hero_state.get_style_context().classes)
+        self.assertEqual(self.app.snooze_btn.label, "End _Break")
+
+        with mock.patch.object(
+            self.app.monitor, "snooze_remaining", return_value=0.0
+        ):
+            self.app._update_tray_labels()
+        self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
+
+    def test_notification_callbacks_start_snooze_and_capture_app(self):
+        with (
+            mock.patch.object(
+                self.app.monitor, "snooze_remaining", return_value=100.0
+            ),
+            mock.patch.object(self.app.monitor, "cancel_snooze") as cancel_m,
+        ):
+            self.assertFalse(self.app._start_snooze())
+            cancel_m.assert_not_called()
+
+        self.app._last_sample = {"win_id": "0x2", "proc": "vim", "title": "code"}
+        self.app._on_trust_app("firefox")
+        self.assertIn("firefox", self.app.rules.list_rules()["trusted_apps"])
+        self.assertNotIn("vim", self.app.rules.list_rules()["trusted_apps"])
+
+    def test_dialogs_are_modal_and_guard_destroy_when_stopped(self):
+        self.app._on_manage_rules()
+        dlg = self.mocks["dialogs"][-1]
+        self.assertEqual(
+            dlg.flags,
+            gui.Gtk.DialogFlags.MODAL | gui.Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+
+        self.app._stopped = True
+        with mock.patch.object(
+            self.mocks["dialogs"][0].__class__, "destroy"
+        ) as destroy_m:
+            self.app._on_show_summary()
+            destroy_m.assert_not_called()
+
+    def test_on_destroy_idempotent_removes_timeout_and_destroys_win(self):
+        with mock.patch.object(gui.GLib, "source_remove") as rm_m:
+            self.app._on_destroy()
+            rm_m.assert_called_once()
+            self.app.win.destroy.assert_called_once()
+            self.app._on_destroy()
+            rm_m.assert_called_once()
+
+    def test_init_tray_clears_items_when_backends_fail(self):
+        with (
+            mock.patch.object(
+                gui.gi, "require_version", side_effect=ValueError("no indicator")
+            ),
+            mock.patch.object(
+                gui.Gtk.StatusIcon,
+                "new_from_icon_name",
+                side_effect=RuntimeError("no status icon"),
+            ),
+        ):
+            tray = self.app._init_tray()
+        self.assertIsNone(tray)
+        self.assertIsNone(self.app._tray_pause_item)
+        self.assertIsNone(self.app._tray_snooze_item)
+
+
+class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.app = gui.App(
+            "python terminal", 1.0, grace_sec=8.0, rules_path=self._make_rules_path()
+        )
+
+    def test_dirty_goal_state_toggles_apply_button_class_and_feedback(self):
+        self.assertFalse(self.app.apply_btn.sensitive)
+        self.assertNotIn(
+            "suggested-action", self.app.apply_btn.get_style_context().classes
+        )
+        changed_cbs = [
+            cb for sig, cb in self.app.task_entry.connected if sig == "changed"
+        ]
+        self.assertEqual(len(changed_cbs), 1)
+
+        self.app.task_entry.set_text("rust compiler")
+        changed_cbs[0](self.app.task_entry)
+        self.assertTrue(self.app.apply_btn.sensitive)
+        self.assertIn(
+            "suggested-action", self.app.apply_btn.get_style_context().classes
+        )
+        self.assertEqual(
+            self.app.feedback.label, "Unsaved goal — press Enter to apply"
+        )
+
+        self.app.task_entry.set_text("   ")
+        changed_cbs[0](self.app.task_entry)
+        self.assertFalse(self.app.apply_btn.sensitive)
+        self.assertNotIn(
+            "suggested-action", self.app.apply_btn.get_style_context().classes
+        )
+        self.assertEqual(self.app.feedback.label, "")
+
+        self.app.task_entry.set_text("rust compiler")
+        changed_cbs[0](self.app.task_entry)
+        self.app._apply_task(None)
+        self.assertFalse(self.app.apply_btn.sensitive)
+        self.assertNotIn(
+            "suggested-action", self.app.apply_btn.get_style_context().classes
+        )
+        self.assertEqual(self.app._active_task_text, "rust compiler")
+
+    def test_tray_show_item_label_deiconify_present_with_time_and_hide_feedback(self):
+        self.app.win.get_visible.return_value = True
+        self.app._tray = self.app._init_tray()
+        self.assertEqual(self.app._tray_show_item.label, "Hide Window")
+
+        self.app.win.get_visible.return_value = False
+        self.app._hide_to_tray()
+        self.app.win.hide.assert_called_once_with()
+        self.assertEqual(
+            self.app.feedback.label,
+            "Minimized to tray — Focus Guard is still monitoring",
+        )
+        self.assertEqual(self.app._tray_show_item.label, "Show Window")
+
+        self.app.win.get_visible.return_value = True
+        self.app._show_window()
+        self.app.win.deiconify.assert_called_once_with()
+        self.app.win.present_with_time.assert_called_once_with(
+            getattr(gui.Gdk, "CURRENT_TIME", 0)
+        )
+        self.assertEqual(self.app._tray_show_item.label, "Hide Window")
+
+    def test_hero_card_anchors_alert_banner_and_updates_semantic_icons(self):
+        hero_frame = self.mocks["frames"][0]
+        hero_box = hero_frame.child
+        self.assertIn(self.app.alert_banner, hero_box.children)
+        self.assertGreater(
+            hero_box.children.index(self.app.alert_banner),
+            hero_box.children.index(self.app.grace_bar),
+        )
+
+        self.assertEqual(self.app.hero_icon.icon_name, "media-playback-pause")
+        on_task = {
+            "win_id": "0x1",
+            "title": "python terminal",
+            "cls": "xfce4-terminal",
+            "proc": "bash",
+            "idle_ms": 100,
+        }
+        self.app._on_sample(self.app._generation, on_task)
+        self.assertEqual(self.app.hero_icon.icon_name, "emblem-default")
+
+        off_task = {
+            "win_id": "0x2",
+            "title": "Cat Videos",
+            "cls": "firefox",
+            "proc": "firefox",
+            "url": "https://youtube.com",
+            "idle_ms": 100,
+        }
+        timestamps = iter([1000.0, 1004.0, 1010.0])
+        fake_time = types.SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: next(timestamps),
+            strftime=time.strftime,
+        )
+        with (
+            mock.patch.object(gui, "time", fake_time),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.app._on_sample(self.app._generation, off_task)
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_icon.icon_name, "dialog-warning")
+            self.app._on_sample(self.app._generation, off_task)
+            self.assertEqual(self.app.hero_icon.icon_name, "dialog-error")
+
+        self.app._on_snooze_clicked()
+        self.assertEqual(self.app.hero_icon.icon_name, "appointment-soon")
+        self.app._on_snooze_clicked()
+        self.app.pause_btn.set_active(True)
+        self.app._on_pause_toggled(self.app.pause_btn)
+        self.assertEqual(self.app.hero_icon.icon_name, "media-playback-pause")
+
+    def test_app_buttons_truncate_long_names_and_show_rule_state(self):
+        long_proc = "very-long-application-name"
+        self.app._last_sample = {
+            "win_id": "0x5",
+            "title": "Some Window",
+            "cls": long_proc,
+            "proc": long_proc,
+            "idle_ms": 0,
+        }
+        self.app._update_app_buttons()
+        self.assertEqual(
+            self.app.trust_btn.label, f'_Trust "{long_proc[:17]}…"'
+        )
+        self.assertEqual(
+            self.app.flag_btn.label, f'_Flag "{long_proc[:17]}…"'
+        )
+
+        self.app._on_trust_app()
+        self.assertIn("Trusted ✓", self.app.trust_btn.label)
+        self.assertNotIn("Flagged", self.app.flag_btn.label)
+
+        self.app._on_flag_app()
+        self.assertIn("Flagged", self.app.flag_btn.label)
+        self.assertNotIn("Trusted ✓", self.app.trust_btn.label)
+
+    def test_manage_rules_add_row_and_remove_reset_to_on_task_flag(self):
+        self.app.rules.trust_app("gimp")
+        self.app.rules.flag_app("steam")
+        self.app._on_manage_rules()
+
+        dlg = self.mocks["dialogs"][0]
+        content = dlg.get_content_area()
+        scw = content.children[0]
+        rules_box = scw.child
+        add_row = content.children[1]
+        kind_combo, rule_entry, add_btn = add_row.children
+
+        kind_combo.set_active(2)  # Trust keyword
+        rule_entry.set_text("pytest")
+        add_cbs = [cb for sig, cb in add_btn.connected if sig == "clicked"]
+        add_cbs[0](add_btn)
+        self.assertIn("pytest", self.app.rules.list_rules()["trusted_keywords"])
+
+        # Removing trusted rule passes reset_to_on_task=False; flagged passes True
+        with mock.patch.object(
+            self.app, "_reevaluate_last_sample"
+        ) as reeval_m:
+            # First row is trusted_apps: gimp
+            rm_trusted = rules_box.children[0].children[1]
+            [cb for sig, cb in rm_trusted.connected if sig == "clicked"][0](
+                rm_trusted
+            )
+            reeval_m.assert_called_with(reset_to_on_task=False)
+
+            reeval_m.reset_mock()
+            # Now first row is flagged_apps: steam
+            rm_flagged = rules_box.children[0].children[1]
+            [cb for sig, cb in rm_flagged.connected if sig == "clicked"][0](
+                rm_flagged
+            )
+            reeval_m.assert_called_with(reset_to_on_task=True)
+
+    def test_accel_group_wires_ctrl_p_ctrl_b_and_escape_hide(self):
+        accel = self.mocks["accel_groups"][0]
+        by_key = {(k, m): cb for k, m, _flags, cb in accel.bindings}
+
+        kp, mp = gui.Gtk.accelerator_parse("<Control>p")
+        kb, mb = gui.Gtk.accelerator_parse("<Control>b")
+        ke, me = gui.Gtk.accelerator_parse("Escape")
+        self.assertIn((kp, mp), by_key)
+        self.assertIn((kb, mb), by_key)
+        self.assertIn((ke, me), by_key)
+
+        self.assertFalse(self.app._paused)
+        self.assertTrue(by_key[(kp, mp)](accel, self.app.win, kp, mp))
+        self.assertTrue(self.app._paused)
+
+        self.assertTrue(by_key[(kb, mb)](accel, self.app.win, kb, mb))
+        self.assertGreater(self.app.monitor.snooze_remaining(), 0.0)
+
+        self.app._tray = None
+        self.assertFalse(by_key[(ke, me)](accel, self.app.win, ke, me))
+        self.app._tray = {"kind": "status_icon", "status_icon": _FakeStatusIcon()}
+        self.assertTrue(by_key[(ke, me)](accel, self.app.win, ke, me))
+        self.app.win.hide.assert_called_once_with()
+
+
+class TestProductSenseImprovements(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.rules_path = self._make_rules_path()
+        self.app = gui.App(
+            "python terminal", 1.0, grace_sec=8.0, rules_path=self.rules_path
+        )
+
+    def test_no_window_diagnostic_for_wayland_and_missing_xprop(self):
+        expected_diag = (
+            "Why: X11 active window unavailable — Wayland is unsupported"
+            " or x11-utils (xprop) is missing"
+        )
+        with mock.patch.object(
+            self.app.monitor, "step", return_value={"kind": "no_window"}
+        ):
+            with (
+                mock.patch.object(gui.shutil, "which", return_value=None),
+                mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=False),
+            ):
+                self.app._on_sample(self.app._generation, {})
+                self.assertEqual(self.app.why_label.label, expected_diag)
+
+            with (
+                mock.patch.object(gui.shutil, "which", return_value="/usr/bin/xprop"),
+                mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False),
+            ):
+                self.app._on_sample(self.app._generation, {})
+                self.assertEqual(self.app.why_label.label, expected_diag)
+
+            with (
+                mock.patch.object(gui.shutil, "which", return_value="/usr/bin/xprop"),
+                mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=False),
+            ):
+                self.app._on_sample(self.app._generation, {})
+                self.assertEqual(self.app.why_label.label, "Why: No active window detected")
+
+    def test_recovering_strayed_shows_confirming_on_grace_bar(self):
+        sample = {
+            "win_id": "0x1",
+            "title": "python terminal",
+            "cls": "xfce4-terminal",
+            "proc": "bash",
+            "cwd": "/tmp",
+            "url": None,
+            "idle_ms": 100,
+        }
+        outcome = {
+            "kind": "evaluated",
+            "eval": {"on_task": True, "score": 1.0, "reason": "Matched: python"},
+            "info": {
+                "state": "strayed",
+                "phase": "strayed",
+                "on_task": True,
+                "recovering": True,
+                "off_task_sec": 0.0,
+                "grace_sec": 8.0,
+                "alert": False,
+            },
+            "trigger_alert": False,
+            "state_changed": False,
+            "snooze_resumed": False,
+        }
+        with mock.patch.object(self.app.monitor, "step", return_value=outcome):
+            self.app._on_sample(self.app._generation, sample)
+        self.assertTrue(self.app.grace_bar.visible)
+        self.assertEqual(self.app.grace_bar.text, "Back on task — confirming…")
+
+    def test_snooze_resumed_queues_low_urgency_notification_when_enabled(self):
+        self.app.notify_enabled = True
+        with mock.patch.object(
+            self.app.monitor,
+            "step",
+            return_value={"kind": "no_window", "snooze_resumed": True},
+        ):
+            self.app._on_sample(self.app._generation, {})
+        item = self.app._alert_q.get_nowait()
+        self.assertEqual(item, ("Break ended — Focus Guard resumed", True, False, "low"))
+
+        self.app.notify_enabled = False
+        with mock.patch.object(
+            self.app.monitor,
+            "step",
+            return_value={"kind": "no_window", "snooze_resumed": True},
+        ):
+            self.app._on_sample(self.app._generation, {})
+        self.assertTrue(self.app._alert_q.empty())
+
+    def test_format_session_text_uses_seconds_under_60s(self):
+        self.app._focused_sec = 42.9
+        self.app._off_sec = 5.0
+        self.app._alert_count = 1
+        self.assertEqual(
+            self.app._format_session_text(),
+            "Session: 42s focused · 5s off-task · 1 alert",
+        )
+        self.app._focused_sec = 125.0
+        self.app._off_sec = 60.0
+        self.app._alert_count = 2
+        self.assertEqual(
+            self.app._format_session_text(),
+            "Session: 2m focused · 1m off-task · 2 alerts",
+        )
+
+    def test_break_duration_selector_updates_button_and_starts_selected_duration(self):
+        self.assertEqual(self.app.snooze_combo.items, ["2m", "5m", "15m"])
+        self.assertEqual(self.app.snooze_combo.get_active_text(), "5m")
+
+        changed_cbs = [
+            cb for sig, cb in self.app.snooze_combo.connected if sig == "changed"
+        ]
+        self.assertEqual(len(changed_cbs), 1)
+
+        self.app.snooze_combo.set_active(0)  # 2m
+        changed_cbs[0](self.app.snooze_combo)
+        self.assertEqual(self.app.snooze_btn.label, "_Break 2m")
+
+        with mock.patch.object(self.app.monitor, "start_snooze") as start_m:
+            self.app._start_snooze()
+            start_m.assert_called_once_with(120)
+        self.assertEqual(self.app.hero_state.label, "SNOOZED (2m 00s)")
+        self.assertEqual(
+            self.app.feedback.label,
+            "Break started (2m) — monitoring will auto-resume",
+        )
+
+        self.app.snooze_combo.set_active(2)  # 15m
+        with (
+            mock.patch.object(self.app.monitor, "snooze_remaining", return_value=0.0),
+            mock.patch.object(self.app.monitor, "start_snooze") as start_m,
+        ):
+            self.app._on_snooze_clicked()
+            start_m.assert_called_once_with(900)
+        self.assertEqual(self.app.hero_state.label, "SNOOZED (15m 00s)")
+
+
+class TestVisualDesignImprovements(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.rules_path = self._make_rules_path()
+        self.app = gui.App(
+            "python terminal", 1.0, grace_sec=8.0, rules_path=self.rules_path
+        )
+
+    def test_css_classes_and_typography_applied(self):
+        self.assertIn("fg-snoozed", gui._HERO_CLASSES)
+        for snippet in (
+            b".fg-snoozed",
+            b"@theme_base_color",
+            b"@borders",
+            b"0.80",
+            b".fg-why",
+            b".fg-meta",
+            b".fg-mono",
+            b"progressbar.fg-grace-bar progress",
+            b"progressbar.fg-strayed-bar progress",
+        ):
+            self.assertIn(snippet, gui._CSS)
+        self.assertIn("fg-why", self.app.why_label.get_style_context().classes)
+        self.assertIn("fg-meta", self.app.session_label.get_style_context().classes)
+        self.assertIn("fg-muted", self.app.session_label.get_style_context().classes)
+
+    def test_hero_pill_halign_and_ctrl_box_separator(self):
+        self.assertEqual(self.app.hero_state.halign, gui.Gtk.Align.START)
+        ctrl_boxes = [
+            b
+            for b in self.mocks["boxes"]
+            if self.app.pause_btn in b.children and self.app.trust_btn in b.children
+        ]
+        self.assertEqual(len(ctrl_boxes), 1)
+        ctrl_box = ctrl_boxes[0]
+        seps = [c for c in ctrl_box.children if isinstance(c, _FakeSeparator)]
+        self.assertEqual(len(seps), 1)
+        self.assertEqual(seps[0].orientation, gui.Gtk.Orientation.VERTICAL)
+        self.assertGreater(
+            ctrl_box.children.index(seps[0]),
+            ctrl_box.children.index(self.app.snooze_combo),
+        )
+        self.assertLess(
+            ctrl_box.children.index(seps[0]),
+            ctrl_box.children.index(self.app.trust_btn),
+        )
+
+    def test_grace_bar_style_and_strayed_visibility(self):
+        sample = {
+            "win_id": "0x2",
+            "title": "Cat Videos",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": None,
+            "idle_ms": 100,
+        }
+        grace_outcome = {
+            "kind": "evaluated",
+            "eval": {"on_task": False, "score": 0.0, "reason": "Distraction"},
+            "info": {
+                "state": "grace",
+                "phase": "grace",
+                "on_task": False,
+                "recovering": False,
+                "off_task_sec": 3.0,
+                "grace_sec": 8.0,
+                "alert": False,
+            },
+            "trigger_alert": False,
+            "state_changed": False,
+            "snooze_resumed": False,
+        }
+        with mock.patch.object(self.app.monitor, "step", return_value=grace_outcome):
+            self.app._on_sample(self.app._generation, sample)
+        self.assertTrue(self.app.grace_bar.visible)
+        self.assertIn("fg-grace-bar", self.app.grace_bar.get_style_context().classes)
+        self.assertNotIn("fg-strayed-bar", self.app.grace_bar.get_style_context().classes)
+
+        strayed_outcome = {
+            "kind": "evaluated",
+            "eval": {"on_task": False, "score": 0.0, "reason": "Distraction"},
+            "info": {
+                "state": "strayed",
+                "phase": "strayed",
+                "on_task": False,
+                "recovering": False,
+                "off_task_sec": 10.0,
+                "grace_sec": 8.0,
+                "alert": False,
+            },
+            "trigger_alert": False,
+            "state_changed": True,
+            "snooze_resumed": False,
+        }
+        with (
+            mock.patch.object(self.app.monitor, "step", return_value=strayed_outcome),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.app._on_sample(self.app._generation, sample)
+        self.assertFalse(self.app.grace_bar.visible)
+        self.assertIn("fg-strayed-bar", self.app.grace_bar.get_style_context().classes)
+
+    def test_snoozed_tray_icon_consistent_across_transitions(self):
+        with mock.patch.object(self.app, "_update_tray") as tray_m:
+            self.app._on_snooze_clicked()
+            self.assertEqual(tray_m.call_args.kwargs["icon_name"], "appointment-soon")
+
+            self.app.task_entry.set_text("rust compiler")
+            with mock.patch.object(
+                self.app.monitor, "snooze_remaining", return_value=120.0
+            ):
+                self.app._apply_task(None)
+                self.assertEqual(
+                    tray_m.call_args.kwargs["icon_name"], "appointment-soon"
+                )
+
+            with mock.patch.object(
+                self.app.monitor,
+                "step",
+                return_value={"kind": "snoozed", "remaining_sec": 90.0},
+            ):
+                self.app._on_sample(self.app._generation, {})
+                self.assertEqual(
+                    tray_m.call_args.kwargs["icon_name"], "appointment-soon"
+                )
+
+    def test_compact_mode_toggle_accel_and_expander_sizing(self):
+        self.assertEqual(self.app.scw.min_content_height, 140)
+        self.assertEqual(
+            self.app._vbox.child_packing[id(self.app.expander)], (False, False, 0)
+        )
+        notify_cbs = [
+            cb
+            for sig, cb in self.app.expander.connected
+            if sig == "notify::expanded"
+        ]
+        self.assertEqual(len(notify_cbs), 1)
+        self.app.expander.set_expanded(True)
+        notify_cbs[0](self.app.expander, None)
+        self.assertEqual(
+            self.app._vbox.child_packing[id(self.app.expander)], (True, True, 0)
+        )
+        self.app.expander.set_expanded(False)
+        notify_cbs[0](self.app.expander, None)
+        self.assertEqual(
+            self.app._vbox.child_packing[id(self.app.expander)], (False, False, 0)
+        )
+
+        accel = self.mocks["accel_groups"][0]
+        by_key = {(k, m): cb for k, m, _flags, cb in accel.bindings}
+        km, mm = gui.Gtk.accelerator_parse("<Control>m")
+        self.assertIn((km, mm), by_key)
+
+        self.assertTrue(self.app.preset_row.visible)
+        self.assertTrue(self.app.fb_row.visible)
+        self.assertTrue(self.app.expander.visible)
+
+        self.assertTrue(by_key[(km, mm)](accel, self.app.win, km, mm))
+        self.assertTrue(self.app.compact_btn.get_active())
+        self.assertFalse(self.app.preset_row.visible)
+        self.assertFalse(self.app.fb_row.visible)
+        self.assertFalse(self.app.expander.visible)
+
+        self.app.compact_btn.set_active(False)
+        self.app._on_compact_toggled(self.app.compact_btn)
+        self.assertTrue(self.app.preset_row.visible)
+        self.assertTrue(self.app.fb_row.visible)
+        self.assertTrue(self.app.expander.visible)
+
+    def test_summary_dialog_uses_monospace_labels(self):
+        self.app._on_show_summary()
+        dlg = self.mocks["dialogs"][0]
+        scw = dlg.get_content_area().children[0]
+        for lbl in scw.child.children:
+            self.assertIn("fg-mono", lbl.get_style_context().classes)
 
 
 if __name__ == "__main__":

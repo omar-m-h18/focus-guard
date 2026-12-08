@@ -43,7 +43,11 @@ class Monitor:
         return task
 
     def _reset_detector(self):
-        self.detector = Detector(grace_sec=self.detector.grace_sec)
+        self.detector = Detector(
+            grace_sec=self.detector.grace_sec,
+            recover_samples=self.detector.recover_samples,
+            repeat_sec=self.detector.repeat_sec,
+        )
         self.prev_alert = False
         self.prev_state = "on_task"
 
@@ -73,6 +77,7 @@ class Monitor:
         """Cancel any active snooze immediately."""
         self._snooze_until = None
         self._snooze_resumed_pending = False
+        self._reset_detector()
 
     def snooze_remaining(self, now_mono=None):
         """Return remaining snooze seconds, clearing an expired snooze."""
@@ -95,7 +100,7 @@ class Monitor:
             sample, info, status="running", state_file=self._state_file
         )
         state.append_log(sample, info, log_file=self._log_file)
-        trigger_alert = bool(info["alert"] and not self.prev_alert)
+        trigger_alert = bool(info["alert"])
         state_changed = info["state"] != self.prev_state
         self.prev_alert = info["alert"]
         self.prev_state = info["state"]
@@ -112,12 +117,14 @@ class Monitor:
         """Process one collected sample and return an outcome dictionary."""
         now = time.monotonic() if now_mono is None else now_mono
         if ignore_own_pid and sample and sample.get("pid") == self._own_pid:
+            self.prev_alert = False
             return {"kind": "self_window"}
 
         snooze_resumed = self._snooze_resumed_pending
         self._snooze_resumed_pending = False
         if self._snooze_until is not None:
             if now < self._snooze_until:
+                self.prev_alert = False
                 return {
                     "kind": "snoozed",
                     "remaining_sec": self._snooze_until - now,
@@ -127,12 +134,14 @@ class Monitor:
             self._snooze_resumed_pending = False
 
         if not signals.has_active_window(sample):
+            self._reset_detector()
             return {"kind": "no_window", "snooze_resumed": snooze_resumed}
 
         if (
             sample.get("idle_ms") is not None
             and sample.get("idle_ms") > IDLE_THRESHOLD_MS
         ):
+            self._reset_detector()
             return {"kind": "idle", "snooze_resumed": snooze_resumed}
 
         return self._evaluate_sample(sample, now, snooze_resumed=snooze_resumed)

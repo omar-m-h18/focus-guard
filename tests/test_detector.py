@@ -108,17 +108,17 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["state"], "strayed")
         self.assertTrue(info["alert"])
 
-        # Gap > grace_sec * 1000 ms resets _on_count while recovering
+        # Gap > grace_sec * 1000 ms resets _on_count and stale strayed/alert state
         det.update(13001, True)
         self.assertEqual(det._on_count, 1)
         self.assertEqual(det.state, "strayed")
-        # Jump 5001 ms -> resets _on_count to 0 before incrementing to 1
+        # Jump 5001 ms -> resets state to on_task, clears alerts, and resets _on_count before incrementing to 1
         info = det.update(18002, True)
         self.assertEqual(det._on_count, 1)
-        self.assertEqual(info["state"], "strayed")
-        # Next consecutive sample reaches recover_samples=2
-        info = det.update(19002, True)
         self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["alert_count"], 0)
+        self.assertIsNone(det._last_alert_t)
+        self.assertFalse(det._alerted)
 
     def test_default_grace_sec_and_set_grace_live(self):
         det = Detector()
@@ -155,6 +155,7 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["state"], "on_task")
         self.assertEqual(info["phase"], "on_task")
         self.assertEqual(info["grace_sec"], 8.0)
+        self.assertFalse(info["recovering"])
 
         # Off-task while off_task_sec < grace_sec -> state="on_task", phase="grace"
         for t in (1000, 4000, 8000):
@@ -162,22 +163,26 @@ class TestDetector(unittest.TestCase):
             self.assertEqual(info["state"], "on_task")
             self.assertEqual(info["phase"], "grace")
             self.assertEqual(info["grace_sec"], 8.0)
+            self.assertFalse(info["recovering"])
 
         # At off_task_sec >= grace_sec (9000 - 1000 = 8.0s) -> state="strayed", phase="strayed"
         info = det.update(9000, False, reason="browser")
         self.assertEqual(info["state"], "strayed")
         self.assertEqual(info["phase"], "strayed")
         self.assertEqual(info["grace_sec"], 8.0)
+        self.assertFalse(info["recovering"])
 
-        # Partial recovery (1 of 2 samples) keeps state="strayed", phase="strayed"
+        # Partial recovery (1 of 2 samples) keeps state="strayed", phase="strayed", recovering=True
         info = det.update(10000, True, reason="editor")
         self.assertEqual(info["state"], "strayed")
         self.assertEqual(info["phase"], "strayed")
+        self.assertTrue(info["recovering"])
 
-        # Complete recovery (2 of 2 samples) -> state="on_task", phase="on_task"
+        # Complete recovery (2 of 2 samples) -> state="on_task", phase="on_task", recovering=False
         info = det.update(11000, True, reason="editor")
         self.assertEqual(info["state"], "on_task")
         self.assertEqual(info["phase"], "on_task")
+        self.assertFalse(info["recovering"])
 
         # Live set_grace updates grace_sec in returned dict
         det.set_grace(12.0)
@@ -196,6 +201,7 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["urgency"], "normal")
 
         # Before repeat_sec (10s) -> no alert, urgency remains "normal"
+        det.update(10000, False, reason="browser")
         info = det.update(14000, False, reason="browser")
         self.assertFalse(info["alert"])
         self.assertEqual(info["alert_count"], 1)
@@ -207,15 +213,18 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["alert_count"], 2)
         self.assertEqual(info["urgency"], "critical")
 
-        # At t=25000 (10s since second alert) -> third alert, urgency="critical"
-        info = det.update(25000, False, reason="browser")
+        # At t=35000 (20s since second alert, 2x backoff) -> third alert, urgency="critical"
+        for t in (20000, 25000, 30000, 34000):
+            info = det.update(t, False, reason="browser")
+            self.assertFalse(info["alert"])
+        info = det.update(35000, False, reason="browser")
         self.assertTrue(info["alert"])
         self.assertEqual(info["alert_count"], 3)
         self.assertEqual(info["urgency"], "critical")
 
         # Recover to on_task -> resets _alert_count and urgency
-        det.update(26000, True, reason="editor")
-        info = det.update(27000, True, reason="editor")
+        det.update(36000, True, reason="editor")
+        info = det.update(37000, True, reason="editor")
         self.assertEqual(info["state"], "on_task")
         self.assertEqual(info["alert_count"], 0)
         self.assertEqual(info["urgency"], "normal")
@@ -229,11 +238,161 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(info["alert_count"], 1)
         self.assertEqual(info["urgency"], "normal")
 
-        for t in (10000, 60000, 300000):
+        for t in range(10000, 65000, 5000):
             info = det.update(t, False, reason="browser")
+            self.assertEqual(info["state"], "strayed")
             self.assertFalse(info["alert"])
             self.assertEqual(info["alert_count"], 1)
             self.assertEqual(info["urgency"], "normal")
+
+    def test_repeat_alert_does_not_fire_on_task_during_partial_recovery(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=10.0)
+        det.update(0, False, reason="browser")
+        info = det.update(5000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+        # Keep sampling within grace_sec so no gap reset occurs before repeat_sec elapses
+        info = det.update(10000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertFalse(info["alert"])
+
+        # Partial recovery at >= repeat_sec after first alert must not fire repeat or escalate
+        info = det.update(15000, True, reason="editor")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["on_task"])
+        self.assertFalse(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+        # Returning off-task while still strayed and >= repeat_sec fires the repeat alert
+        info = det.update(16000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 2)
+        self.assertEqual(info["urgency"], "critical")
+
+    def test_gap_reset_clears_stale_strayed_and_alert_state(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=10.0)
+        det.update(0, False, reason="browser")
+        info = det.update(5000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+
+        # After a gap > grace_sec * 1000 ms, an off-task sample starts a fresh grace period
+        # instead of immediately firing a repeat alert with off_task_sec=0.0
+        info = det.update(25000, False, reason="browser")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["phase"], "grace")
+        self.assertEqual(info["off_task_sec"], 0.0)
+        self.assertFalse(info["alert"])
+        self.assertEqual(info["alert_count"], 0)
+        self.assertEqual(info["urgency"], "normal")
+
+        # Staying off-task for full grace_sec transitions to strayed with a fresh normal alert
+        info = det.update(30000, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertEqual(info["off_task_sec"], 5.0)
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+    def test_grace_zero_allows_one_second_polling_jitter_without_gap_reset(self):
+        det = Detector(grace_sec=0.0, recover_samples=2, repeat_sec=10.0)
+        info = det.update(0, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+
+        # ~1s ticks with jitter (1050ms, 1200ms, 1500ms <= 2000ms) must not gap-reset
+        for t in (1050, 2250, 3750, 5000):
+            info = det.update(t, False, reason="browser")
+            self.assertEqual(info["state"], "strayed")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 1)
+
+        # Partial recovery + jittery second on_task sample recovers normally
+        info = det.update(6200, True, reason="editor")
+        self.assertEqual(info["state"], "strayed")
+        info = det.update(7400, True, reason="editor")
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["alert_count"], 0)
+
+        # Real gap (> 2000ms) still resets state even before repeat_sec elapses
+        det.update(8400, False, reason="browser")
+        info = det.update(10500, False, reason="browser")
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+        self.assertEqual(info["urgency"], "normal")
+
+    def test_repeat_alert_backoff_and_max_alerts_cap(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=10.0)
+        det.update(0, False, reason="browser")
+
+        # 1st alert at t=5000
+        info = det.update(5000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
+
+        # 2nd alert after 1x repeat_sec (10s) at t=15000
+        det.update(10000, False, reason="browser")
+        info = det.update(15000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 2)
+
+        # 3rd alert requires 2x repeat_sec (20s) -> not at t=25000 or t=34000, fires at t=35000
+        for t in (20000, 25000, 30000, 34000):
+            info = det.update(t, False, reason="browser")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 2)
+        info = det.update(35000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 3)
+
+        # 4th alert requires 4x repeat_sec (40s) -> fires at t=75000
+        for t in range(40000, 75000, 5000):
+            info = det.update(t, False, reason="browser")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 3)
+        info = det.update(74000, False, reason="browser")
+        self.assertFalse(info["alert"])
+        info = det.update(75000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 4)
+
+        # Capped at max_alerts=4 for the rest of the stray episode
+        for t in range(80000, 140000, 5000):
+            info = det.update(t, False, reason="browser")
+            self.assertEqual(info["state"], "strayed")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 4)
+
+    def test_custom_max_alerts_and_episode_reset(self):
+        det = Detector(grace_sec=5.0, recover_samples=2, repeat_sec=10.0, max_alerts=2)
+        det.update(0, False, reason="browser")
+        self.assertTrue(det.update(5000, False, reason="browser")["alert"])
+        det.update(10000, False, reason="browser")
+        info = det.update(15000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 2)
+
+        # No 3rd alert even after > 2x repeat_sec
+        for t in range(20000, 50000, 5000):
+            info = det.update(t, False, reason="browser")
+            self.assertFalse(info["alert"])
+            self.assertEqual(info["alert_count"], 2)
+
+        # Recovery resets cap for the next stray episode
+        det.update(51000, True, reason="editor")
+        self.assertEqual(det.update(52000, True, reason="editor")["state"], "on_task")
+        det.update(53000, False, reason="browser")
+        info = det.update(58000, False, reason="browser")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["alert_count"], 1)
 
 
 if __name__ == "__main__":

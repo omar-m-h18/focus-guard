@@ -1,9 +1,12 @@
 """Unit tests for focus_guard.notifier."""
 
+import gc
 import subprocess
 import sys
+import threading
 import types
 import unittest
+import weakref
 from unittest.mock import MagicMock, patch
 
 from focus_guard import notifier
@@ -216,9 +219,16 @@ class TestBell(unittest.TestCase):
 
 
 class TestNotifyActionable(unittest.TestCase):
+    def setUp(self):
+        notifier._ACTIVE_NOTIFICATIONS.clear()
+
+    def tearDown(self):
+        notifier._ACTIVE_NOTIFICATIONS.clear()
+
     @staticmethod
-    def _make_fake_gi(notification):
+    def _make_fake_gi(notification, is_initted=False):
         notify_mod = MagicMock()
+        notify_mod.is_initted.return_value = is_initted
         notify_mod.Urgency.LOW = "LOW"
         notify_mod.Urgency.NORMAL = "NORMAL"
         notify_mod.Urgency.CRITICAL = "CRITICAL"
@@ -293,7 +303,143 @@ class TestNotifyActionable(unittest.TestCase):
             ok = notifier.notify_actionable("Title", "Body", urgency="bogus")
 
         self.assertTrue(ok)
+        self.assertNotIn(notification, notifier._ACTIVE_NOTIFICATIONS)
         m_notify.assert_called_once_with("Title", "Body", urgency="normal")
+
+    def test_notify_actionable_retains_strong_reference_until_closed(self):
+        class DummyNotification:
+            def __init__(self):
+                self.signals = {}
+
+            def add_action(self, *_args):
+                pass
+
+            def connect(self, signal, callback):
+                self.signals[signal] = callback
+
+            def show(self):
+                return True
+
+        signals = {}
+
+        def make_notification(*_args):
+            notif = DummyNotification()
+            notif.signals = signals
+            return notif
+
+        gi_mod = types.ModuleType("gi")
+        gi_mod.require_version = lambda *_args: None
+        gi_repo = types.ModuleType("gi.repository")
+        gi_repo.Notify = types.SimpleNamespace(
+            init=lambda *_args: None,
+            Notification=types.SimpleNamespace(new=make_notification),
+        )
+        gi_mod.repository = gi_repo
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            ok = notifier.notify_actionable("Title", "Body", on_trust=lambda: None)
+
+        self.assertTrue(ok)
+        self.assertEqual(len(notifier._ACTIVE_NOTIFICATIONS), 1)
+        notif_ref = weakref.ref(next(iter(notifier._ACTIVE_NOTIFICATIONS)))
+        gc.collect()
+        self.assertIsNotNone(notif_ref())
+
+        signals["closed"](notif_ref())
+        self.assertEqual(len(notifier._ACTIVE_NOTIFICATIONS), 0)
+        gc.collect()
+        self.assertIsNone(notif_ref())
+
+    def test_notify_actionable_falls_back_to_notify_when_show_returns_false(self):
+        for fallback_result in (True, False):
+            with self.subTest(fallback_result=fallback_result):
+                notification = MagicMock()
+                notification.show.return_value = False
+                gi_mod, gi_repo, _ = self._make_fake_gi(notification)
+
+                with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}), \
+                     patch("focus_guard.notifier.notify", return_value=fallback_result) as m_notify:
+                    ok = notifier.notify_actionable("Title", "Body", urgency="bogus")
+
+                self.assertEqual(ok, fallback_result)
+                self.assertNotIn(notification, notifier._ACTIVE_NOTIFICATIONS)
+                m_notify.assert_called_once_with("Title", "Body", urgency="normal")
+
+    def test_notify_actionable_skips_init_when_already_initted(self):
+        notification = MagicMock()
+        gi_mod, gi_repo, notify_mod = self._make_fake_gi(notification, is_initted=True)
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            ok = notifier.notify_actionable("Title", "Body")
+
+        self.assertTrue(ok)
+        notify_mod.is_initted.assert_called_once_with()
+        notify_mod.init.assert_not_called()
+
+    def test_notify_actionable_skips_active_tracking_without_connect(self):
+        class DummyNoConnect:
+            def show(self):
+                return True
+
+        notif = DummyNoConnect()
+        gi_mod = types.ModuleType("gi")
+        gi_mod.require_version = lambda *_args: None
+        gi_repo = types.ModuleType("gi.repository")
+        gi_repo.Notify = types.SimpleNamespace(
+            is_initted=lambda: True,
+            init=lambda *_args: None,
+            Notification=types.SimpleNamespace(new=lambda *_args: notif),
+        )
+        gi_mod.repository = gi_repo
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            ok = notifier.notify_actionable("Title", "Body")
+
+        self.assertTrue(ok)
+        self.assertEqual(len(notifier._ACTIVE_NOTIFICATIONS), 0)
+
+    def test_active_notifications_lock_protects_concurrent_add_and_close(self):
+        class DummyNotification:
+            def __init__(self):
+                self.closed_cb = None
+
+            def connect(self, signal, callback):
+                if signal == "closed":
+                    self.closed_cb = callback
+
+            def show(self):
+                if self.closed_cb is not None:
+                    self.closed_cb(self)
+                return True
+
+        gi_mod = types.ModuleType("gi")
+        gi_mod.require_version = lambda *_args: None
+        gi_repo = types.ModuleType("gi.repository")
+        gi_repo.Notify = types.SimpleNamespace(
+            is_initted=lambda: True,
+            init=lambda *_args: None,
+            Notification=types.SimpleNamespace(new=lambda *_args: DummyNotification()),
+        )
+        gi_mod.repository = gi_repo
+
+        errors = []
+
+        def worker():
+            try:
+                for _ in range(50):
+                    notifier.notify_actionable("Title", "Body")
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(notifier._ACTIVE_NOTIFICATIONS), 0)
 
 
 if __name__ == "__main__":

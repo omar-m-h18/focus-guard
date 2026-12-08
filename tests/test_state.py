@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from focus_guard import state
 
@@ -71,11 +72,38 @@ class TestStatePersistence(unittest.TestCase):
         self.assertEqual(err, "invalid")
 
     def test_read_state_non_dict(self):
-        with open(self.state_file, "w") as f:
+        with open(self.state_file, "w", encoding="utf-8") as f:
             json.dump(["a", "b"], f)
         data, err = state.read_state(self.state_file)
         self.assertIsNone(data)
         self.assertEqual(err, "invalid")
+
+    def test_read_state_invalid_utf8(self):
+        with open(self.state_file, "wb") as f:
+            f.write(b"\xff\xfe\xfd")
+        data, err = state.read_state(self.state_file)
+        self.assertIsNone(data)
+        self.assertEqual(err, "invalid")
+
+    def test_utf8_round_trip(self):
+        state.write_state(
+            _sample(title="Café — Résumé 🚀"),
+            _info(reason="naïve"),
+            state_file=self.state_file,
+        )
+        data, err = state.read_state(self.state_file)
+        self.assertIsNone(err)
+        self.assertEqual(data["title"], "Café — Résumé 🚀")
+        self.assertEqual(data["reason"], "naïve")
+
+        state.append_log(
+            _sample(title="Café — Résumé 🚀"),
+            _info(reason="naïve"),
+            log_file=self.log_file,
+        )
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            rec = json.loads(f.readline())
+        self.assertEqual(rec["title"], "Café — Résumé 🚀")
 
     def test_mark_stopped_updates_existing_and_creates_if_missing(self):
         state.write_state(_sample(), _info(), status="running", state_file=self.state_file)
@@ -116,6 +144,31 @@ class TestStatePersistence(unittest.TestCase):
         self.assertIn("reason", rec)
         self.assertIn("alert", rec)
 
+    def test_append_log_non_positive_max_bytes_does_not_rotate(self):
+        for max_bytes in (0, -10):
+            log_path = os.path.join(self.tmp.name, f"log_{max_bytes}.jsonl")
+            for i in range(3):
+                state.append_log(
+                    _sample(title=f"Win {i}"),
+                    _info(),
+                    log_file=log_path,
+                    max_bytes=max_bytes,
+                )
+            self.assertFalse(os.path.exists(f"{log_path}.1"))
+            with open(log_path, "r", encoding="utf-8") as f:
+                self.assertEqual(len(f.read().strip().splitlines()), 3)
+
+    def test_append_log_includes_task_only_when_provided(self):
+        state.append_log(_sample(), _info(), log_file=self.log_file)
+        state.append_log(
+            _sample(), _info(), log_file=self.log_file, task="write unit tests"
+        )
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f.read().strip().splitlines()]
+        self.assertEqual(len(records), 2)
+        self.assertNotIn("task", records[0])
+        self.assertEqual(records[1]["task"], "write unit tests")
+
     def test_acquire_and_release_lock_contention(self):
         lock1 = state.acquire_lock(self.lock_file)
         self.assertIsNotNone(lock1)
@@ -129,6 +182,12 @@ class TestStatePersistence(unittest.TestCase):
         self.assertIsNotNone(lock3)
         state.release_lock(lock3)
         state.release_lock(None)
+
+    def test_acquire_lock_oserror_returns_none(self):
+        with mock.patch("focus_guard.state.os.makedirs", side_effect=PermissionError("ro")):
+            self.assertIsNone(state.acquire_lock(self.lock_file))
+        with mock.patch("builtins.open", side_effect=OSError("cannot open")):
+            self.assertIsNone(state.acquire_lock(self.lock_file))
 
 
 if __name__ == "__main__":

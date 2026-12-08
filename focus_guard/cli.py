@@ -3,8 +3,11 @@
 import argparse
 import collections
 import json
+import math
 import os
+import shlex
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -46,22 +49,32 @@ def _nap(stopped, interval):
 
 
 def cmd_start(args):
-    _ensure_dirs()
     task = Task(args.task)
     if not task.tokens:
         print("focus-guard: --task must contain at least one keyword", file=sys.stderr)
         return 1
+    if (
+        args.interval is None
+        or isinstance(args.interval, bool)
+        or not math.isfinite(args.interval)
+        or args.interval <= 0
+    ):
+        print("focus-guard: --interval must be a finite number > 0", file=sys.stderr)
+        return 1
+    if (
+        args.grace is None
+        or isinstance(args.grace, bool)
+        or not math.isfinite(args.grace)
+        or args.grace < 0
+    ):
+        print("focus-guard: --grace must be a finite number >= 0", file=sys.stderr)
+        return 1
+    _ensure_dirs()
     lock_fd = state.acquire_lock(os.path.join(_STATE_DIR, "focus-guard.lock"))
     if lock_fd is None:
         print("focus-guard: another instance is already running", file=sys.stderr)
         return 1
-    mon = Monitor(
-        args.task,
-        grace_sec=args.grace,
-        state_file=_STATE_FILE,
-        log_file=_LOG_FILE,
-    )
-    interval = args.interval if (args.interval is not None and args.interval > 0) else 1.0
+    interval = float(args.interval)
     notify_on = args.notify
     sound_on = args.sound
     stopped = {"flag": False}
@@ -69,19 +82,26 @@ def cmd_start(args):
     def _stop(signum, frame):
         stopped["flag"] = True
 
-    import signal as _signal
-
-    _signal.signal(_signal.SIGINT, _stop)
-    _signal.signal(_signal.SIGTERM, _stop)
-
-    pause_kind = None
-    print(
-        f"focus-guard: started (keywords: {', '.join(mon.task.tokens)}; "
-        f"interval={interval:g}s; grace={mon.detector.grace_sec:g}s; "
-        f"notify={'on' if notify_on else 'off'}; "
-        f"sound={'on' if sound_on else 'off'})"
-    )
+    mon = None
+    prev_sigint = None
+    prev_sigterm = None
     try:
+        mon = Monitor(
+            args.task,
+            grace_sec=args.grace,
+            state_file=_STATE_FILE,
+            log_file=_LOG_FILE,
+        )
+        prev_sigint = signal.signal(signal.SIGINT, _stop)
+        prev_sigterm = signal.signal(signal.SIGTERM, _stop)
+
+        pause_kind = None
+        print(
+            f"focus-guard: started (keywords: {', '.join(mon.task.tokens)}; "
+            f"interval={interval:g}s; grace={mon.detector.grace_sec:g}s; "
+            f"notify={'on' if notify_on else 'off'}; "
+            f"sound={'on' if sound_on else 'off'})"
+        )
         while not stopped["flag"]:
             sample = signals.collect()
             outcome = mon.step(sample, now_mono=time.monotonic())
@@ -123,7 +143,7 @@ def cmd_start(args):
                         app_name = (sample.get("proc") or sample.get("cls") or "").strip()
                         if app_name:
                             print(
-                                f"  Tip: run 'focus-guard rules trust {app_name}' to allow this app"
+                                f"  Tip: run 'focus-guard rules trust {shlex.quote(app_name)}' to allow this app"
                             )
                     if notify_on and not notify(
                         "focus-guard", msg, urgency=info.get("urgency", "normal")
@@ -139,16 +159,37 @@ def cmd_start(args):
                         )
             _nap(stopped, interval)
     finally:
-        mon.mark_stopped()
-        state.release_lock(lock_fd)
+        try:
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+            if mon is not None:
+                mon.mark_stopped()
+        finally:
+            state.release_lock(lock_fd)
     print("focus-guard: stopped")
+
+
+def _is_pid_alive(pid):
+    """Return True if *pid* refers to a live OS process."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def cmd_status(args):
     data, err = state.read_state(state_file=_STATE_FILE)
     if err == "not_found":
         print(
-            f"focus-guard: no state file found at {_STATE_FILE} (not started or state lost)",
+            f"focus-guard: no state file found at {_STATE_FILE} (not started or state lost)\n"
+            f"Run 'focus-guard start --task \"...\"' to begin.",
             file=sys.stderr,
         )
         return 1
@@ -190,11 +231,23 @@ def cmd_status(args):
 
     run_status = data.get("status")
     pid = data.get("pid")
-    if run_status is not None or pid is not None:
+    stopped_or_stale = False
+    if run_status == "stopped":
+        print("Status: stopped (not monitoring)")
+        stopped_or_stale = True
+    elif run_status == "running" and pid is not None:
+        if _is_pid_alive(pid):
+            print(f"Status: running (pid {pid})")
+        else:
+            print(f"Status: stale (PID {pid} not running)")
+            stopped_or_stale = True
+    elif run_status is not None or pid is not None:
         status_label = run_status if run_status is not None else "unknown"
         pid_suffix = f" (pid {pid})" if pid is not None else ""
         print(f"Status: {status_label}{pid_suffix}")
-    print(f"State:        {state_str}")
+
+    state_label = "Last state:  " if stopped_or_stale else "State:       "
+    print(f"{state_label} {state_str}")
     print(f"Window:       {title}")
     print(f"Process:      {proc} (class: {cls})")
     print(f"Why:          {reason}")
@@ -207,7 +260,14 @@ def cmd_status(args):
 def cmd_log(args):
     import subprocess as sp
 
-    if args.lines <= 0:
+    lines_specified = args.lines is not None
+    if lines_specified:
+        lines = args.lines
+    elif args.tail:
+        lines = 10
+    else:
+        lines = 20
+    if isinstance(lines, bool) or lines <= 0:
         print("focus-guard: --lines must be a positive integer", file=sys.stderr)
         return 1
 
@@ -222,9 +282,17 @@ def cmd_log(args):
         if not shutil.which("tail"):
             print("focus-guard: tail not found", file=sys.stderr)
             return 1
-        out = sp.Popen(["tail", "-f", path])
+        cmd = ["tail", "-F"]
+        if args.tail or lines_specified:
+            cmd.extend(["-n", str(lines)])
+        cmd.extend(["--", path])
         try:
-            return out.wait()
+            out = sp.Popen(cmd)
+        except OSError as exc:
+            print(f"focus-guard: failed to run tail: {exc}", file=sys.stderr)
+            return 1
+        try:
+            rc = out.wait()
         except KeyboardInterrupt:
             if out.poll() is None:
                 out.terminate()
@@ -234,12 +302,13 @@ def cmd_log(args):
                 out.kill()
                 out.wait()
             return 0
+        return 128 - rc if rc < 0 else rc
     try:
-        with open(path) as f:
-            if args.tail:
-                print("".join(collections.deque(f, maxlen=args.lines)), end="")
-            else:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            if args.all:
                 print(f.read(), end="")
+            else:
+                print("".join(collections.deque(f, maxlen=lines)), end="")
     except OSError as exc:
         print(f"focus-guard: cannot read log file {path}: {exc}", file=sys.stderr)
         return 1
@@ -251,7 +320,19 @@ def cmd_summary(args):
         print("focus-guard: --days must be a positive integer", file=sys.stderr)
         return 1
     days = 7 if args.week else args.days
-    path = _LOG_FILE if args.file is None else args.file
+    if args.file is not None:
+        if not args.file.strip():
+            print("focus-guard: --file must not be empty", file=sys.stderr)
+            return 1
+        if not os.path.exists(args.file):
+            print(f"focus-guard: log file not found: {args.file}", file=sys.stderr)
+            return 1
+        if not os.path.isfile(args.file):
+            print(f"focus-guard: not a file: {args.file}", file=sys.stderr)
+            return 1
+        path = args.file
+    else:
+        path = _LOG_FILE
     records = summary.read_log_records(log_file=path)
     report = summary.summarize(records, days=days)
     if args.json:
@@ -276,20 +357,47 @@ def cmd_rules_list(_args):
     return 0
 
 
-def cmd_rules_trust(args):
-    if not RuleStore().trust_app(args.app):
-        print("focus-guard: app name must not be empty", file=sys.stderr)
+def _add_exclusive_rule(value, add_method_name, opposite_kind, empty_label, done_label):
+    """Add *value* via *add_method_name* after removing it from *opposite_kind*."""
+    store = RuleStore()
+    store.remove_rule(opposite_kind, value)
+    if not getattr(store, add_method_name)(value):
+        print(f"focus-guard: {empty_label} must not be empty", file=sys.stderr)
         return 1
-    print(f"Trusted app: {args.app.strip().lower()}")
+    print(f"{done_label}: {value.strip().lower()}")
     return 0
+
+
+def cmd_rules_trust(args):
+    return _add_exclusive_rule(
+        args.app, "trust_app", "flagged_apps", "app name", "Trusted app"
+    )
 
 
 def cmd_rules_flag(args):
-    if not RuleStore().flag_app(args.app):
-        print("focus-guard: app name must not be empty", file=sys.stderr)
-        return 1
-    print(f"Flagged app: {args.app.strip().lower()}")
-    return 0
+    return _add_exclusive_rule(
+        args.app, "flag_app", "trusted_apps", "app name", "Flagged app"
+    )
+
+
+def cmd_rules_trust_keyword(args):
+    return _add_exclusive_rule(
+        args.keyword,
+        "trust_keyword",
+        "flagged_keywords",
+        "keyword",
+        "Trusted keyword",
+    )
+
+
+def cmd_rules_flag_keyword(args):
+    return _add_exclusive_rule(
+        args.keyword,
+        "flag_keyword",
+        "trusted_keywords",
+        "keyword",
+        "Flagged keyword",
+    )
 
 
 def cmd_rules_remove(args):
@@ -387,8 +495,9 @@ def main(argv=None):
         description="Display or stream logged sampling records from the Focus Guard JSONL log file.",
         epilog=(
             "examples:\n"
-            "  focus-guard log --tail\n"
-            "  focus-guard log --tail -n 25\n"
+            "  focus-guard log\n"
+            "  focus-guard log -n 25\n"
+            "  focus-guard log --all\n"
             "  focus-guard log --follow\n"
             "  focus-guard log --file /path/to/log.jsonl"
         ),
@@ -406,14 +515,19 @@ def main(argv=None):
     pl.add_argument(
         "--tail",
         action="store_true",
-        help="Print only the trailing lines (count controlled by --lines)",
+        help="Print only the trailing lines (default: 10; count controlled by --lines)",
     )
     pl.add_argument(
         "-n",
         "--lines",
         type=int,
-        default=10,
-        help="Number of trailing lines to show with --tail (default: 10)",
+        default=None,
+        help="Number of trailing lines to show (default: 10 with --tail, 20 otherwise)",
+    )
+    pl.add_argument(
+        "--all",
+        action="store_true",
+        help="Print the entire log file instead of only the last 20 lines",
     )
     pl.set_defaults(func=cmd_log)
 
@@ -470,6 +584,18 @@ def main(argv=None):
     pr_flag = rsub.add_parser("flag", help="Flag an app name or window class as a distraction")
     pr_flag.add_argument("app", help="App process name or WM_CLASS to flag")
     pr_flag.set_defaults(func=cmd_rules_flag)
+
+    pr_trust_kw = rsub.add_parser(
+        "trust-keyword", help="Trust a keyword in window titles/URLs"
+    )
+    pr_trust_kw.add_argument("keyword", help="Keyword to trust")
+    pr_trust_kw.set_defaults(func=cmd_rules_trust_keyword)
+
+    pr_flag_kw = rsub.add_parser(
+        "flag-keyword", help="Flag a keyword as a distraction"
+    )
+    pr_flag_kw.add_argument("keyword", help="Keyword to flag")
+    pr_flag_kw.set_defaults(func=cmd_rules_flag_keyword)
 
     pr_remove = rsub.add_parser("remove", help="Remove a rule")
     pr_remove.add_argument("kind", choices=RuleStore.RULE_KINDS, help="Rule category")

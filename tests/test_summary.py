@@ -63,7 +63,7 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(rep_1d["samples"], 3)
         self.assertEqual(rep_1d["on_task_samples"], 2)
         self.assertEqual(rep_1d["off_task_samples"], 1)
-        self.assertEqual(rep_1d["focus_pct"], 66.7)
+        self.assertEqual(rep_1d["focus_pct"], 75.0)
         self.assertEqual(rep_1d["alerts"], 0)
 
         rep_7d = summary.summarize(records, days=7, now_ts=now)
@@ -71,7 +71,7 @@ class TestSummarize(unittest.TestCase):
         self.assertEqual(rep_7d["samples"], 4)
         self.assertEqual(rep_7d["on_task_samples"], 2)
         self.assertEqual(rep_7d["off_task_samples"], 2)
-        self.assertEqual(rep_7d["focus_pct"], 50.0)
+        self.assertEqual(rep_7d["focus_pct"], 77.8)
         self.assertEqual(rep_7d["alerts"], 1)
 
     def test_max_gap_streak_alerts_and_top_lists(self):
@@ -91,10 +91,11 @@ class TestSummarize(unittest.TestCase):
         ]
 
         rep = summary.summarize(records, days=1, now_ts=now, max_gap_sec=5.0)
-        # First streak: 1.0 + 3.0 + 0.0 + 5.0 = 9.0; second streak: 2.0 + 2.0 = 4.0
+        # Streak 1 (100..103): 1.0 + 3.0 + 0.0 = 4.0; gap > 5s resets streak;
+        # Streak 2 (150): 5.0; Streak 3 (162..164): 4.0
         self.assertEqual(rep["focused_sec"], 13.0)
         self.assertEqual(rep["off_task_sec"], 10.0)
-        self.assertEqual(rep["longest_streak_sec"], 9.0)
+        self.assertEqual(rep["longest_streak_sec"], 5.0)
         self.assertEqual(rep["alerts"], 2)
         self.assertEqual(len(rep["top_distractions"]), 3)
         self.assertEqual(rep["top_distractions"][0], ["firefox", 2])
@@ -126,6 +127,125 @@ class TestSummarize(unittest.TestCase):
                 "top_distraction_secs": {},
                 "top_apps": [],
             },
+        )
+
+    def test_rejects_nan_and_inf_timestamps(self):
+        now = 1_000.0
+        records = [
+            {"ts": float("nan"), "proc": "code", "on_task": True},
+            {"ts": float("inf"), "proc": "code", "on_task": True},
+            {"ts": float("-inf"), "proc": "code", "on_task": True},
+            {"ts": 999.0, "proc": "code", "on_task": True},
+        ]
+        rep = summary.summarize(records, days=1, now_ts=now)
+        self.assertEqual(rep["samples"], 1)
+        self.assertEqual(rep["focused_sec"], 1.0)
+
+    def test_streak_resets_on_gap_and_first_dt_respects_max_gap(self):
+        records = [
+            {"ts": 100.0, "proc": "code", "on_task": True},
+            {"ts": 104.0, "proc": "code", "on_task": True},
+            {"ts": 120.0, "proc": "code", "on_task": True},
+            {"ts": 122.0, "proc": "code", "on_task": True},
+        ]
+        rep = summary.summarize(records, days=1, now_ts=200.0, max_gap_sec=5.0)
+        # First streak: 1.0 + 4.0 = 5.0; gap (16.0 > 5.0) resets; second: 5.0 + 2.0 = 7.0
+        self.assertEqual(rep["longest_streak_sec"], 7.0)
+
+        single = [{"ts": 100.0, "proc": "code", "on_task": True}]
+        self.assertEqual(
+            summary.summarize(single, days=1, now_ts=200.0, max_gap_sec=0.5)["focused_sec"],
+            0.5,
+        )
+        self.assertEqual(
+            summary.summarize(single, days=1, now_ts=200.0, max_gap_sec=0.0)["focused_sec"],
+            0.0,
+        )
+
+    def test_focus_pct_uses_time_ratio_and_falls_back_to_sample_ratio(self):
+        # 1 on-task sample after a >5s gap (5.0s) vs 2 quick off-task samples (1.0s + 1.0s = 2.0s)
+        records = [
+            {"ts": 100.0, "proc": "firefox", "on_task": False},
+            {"ts": 101.0, "proc": "firefox", "on_task": False},
+            {"ts": 120.0, "proc": "code", "on_task": True},
+        ]
+        rep = summary.summarize(records, days=1, now_ts=200.0, max_gap_sec=5.0)
+        self.assertEqual(rep["focused_sec"], 5.0)
+        self.assertEqual(rep["off_task_sec"], 2.0)
+        # Time-based: 5 / 7 * 100 = 71.4% (not 1/3 = 33.3%)
+        self.assertEqual(rep["focus_pct"], 71.4)
+
+        # When total time is 0 (e.g. max_gap_sec=0.0), fall back to sample ratio (1/3 = 33.3%)
+        rep_zero = summary.summarize(records, days=1, now_ts=200.0, max_gap_sec=0.0)
+        self.assertEqual(rep_zero["focused_sec"], 0.0)
+        self.assertEqual(rep_zero["off_task_sec"], 0.0)
+        self.assertEqual(rep_zero["focus_pct"], 33.3)
+
+    def test_top_distractions_sorted_by_duration_not_count(self):
+        # "slack" has 2 samples totaling 2.0s; "firefox" has 1 sample totaling 5.0s
+        records = [
+            {"ts": 100.0, "proc": "slack", "on_task": False},
+            {"ts": 101.0, "proc": "slack", "on_task": False},
+            {"ts": 120.0, "proc": "firefox", "on_task": False},
+        ]
+        rep = summary.summarize(records, days=1, now_ts=200.0, max_gap_sec=5.0)
+        self.assertEqual(rep["top_distractions"], [["firefox", 1], ["slack", 2]])
+        self.assertEqual(rep["top_distraction_secs"], {"firefox": 5.0, "slack": 2.0})
+
+    def test_record_label_enriches_distraction_keyword_when_proc_present(self):
+        self.assertEqual(
+            summary._record_label(
+                {"proc": "firefox", "title": "YouTube", "reason": "Distraction detected: youtube"}
+            ),
+            "firefox · youtube",
+        )
+        self.assertEqual(
+            summary._record_label(
+                {"proc": "firefox", "title": "Docs", "reason": "Distraction detected:   "}
+            ),
+            "firefox",
+        )
+        self.assertEqual(
+            summary._record_label(
+                {"proc": "firefox", "title": "Docs", "reason": "Off task"}
+            ),
+            "firefox",
+        )
+        self.assertEqual(
+            summary._record_label(
+                {"proc": None, "title": "YouTube", "reason": "Distraction detected: youtube"}
+            ),
+            "YouTube",
+        )
+        self.assertEqual(
+            summary._record_label({"proc": "", "title": "", "reason": "Distraction detected: youtube"}),
+            "unknown",
+        )
+
+        records = [
+            {
+                "ts": 100.0,
+                "proc": "firefox",
+                "title": "YouTube",
+                "on_task": False,
+                "reason": "Distraction detected: youtube",
+            },
+            {
+                "ts": 104.0,
+                "proc": "firefox",
+                "title": "Reddit",
+                "on_task": False,
+                "reason": "Distraction detected: reddit",
+            },
+        ]
+        rep = summary.summarize(records, days=1, now_ts=200.0, max_gap_sec=5.0)
+        self.assertEqual(
+            rep["top_distractions"],
+            [["firefox · reddit", 1], ["firefox · youtube", 1]],
+        )
+        self.assertEqual(
+            rep["top_distraction_secs"],
+            {"firefox · reddit": 4.0, "firefox · youtube": 1.0},
         )
 
 
@@ -178,6 +298,21 @@ class TestFormatSummary(unittest.TestCase):
         }
         text = summary.format_summary(rep)
         self.assertIn("youtube (45s), firefox (2m 5s), reddit (1)", text)
+
+    def test_focus_pct_none_and_non_finite_days(self):
+        rep = {
+            "days": float("nan"),
+            "samples": 3,
+            "focus_pct": None,
+            "focused_sec": 10.0,
+            "off_task_sec": 5.0,
+            "longest_streak_sec": 10.0,
+            "alerts": 0,
+            "top_distractions": [],
+        }
+        text = summary.format_summary(rep)
+        self.assertIn("all recorded activity", text)
+        self.assertIn("0.0%", text)
 
 
 if __name__ == "__main__":
