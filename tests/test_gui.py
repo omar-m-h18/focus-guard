@@ -698,62 +698,61 @@ class _HeadlessGuiMixin:
             gui.Gtk.StatusIcon,
         )
 
-        label_mock = stack.enter_context(
-            mock.patch.object(gui.Gtk, "Label", side_effect=make_label)
-        )
+        class _DelegatingModule(types.SimpleNamespace):
+            def __init__(self, real_mod, **attrs):
+                super().__init__(**attrs)
+                self._real_mod = real_mod
+
+            def __getattr__(self, name):
+                return getattr(self._real_mod, name)
+
+        real_gtk = gui.Gtk
+        real_glib = gui.GLib
+
+        label_mock = mock.MagicMock(side_effect=make_label)
         label_mock.new_with_mnemonic.side_effect = make_mnemonic_label
 
-        button_mock = stack.enter_context(
-            mock.patch.object(gui.Gtk, "Button", side_effect=make_button)
-        )
+        button_mock = mock.MagicMock(side_effect=make_button)
         button_mock.new_with_mnemonic.side_effect = make_mnemonic_button
 
-        toggle_button_mock = stack.enter_context(
-            mock.patch.object(
-                gui.Gtk, "ToggleButton", side_effect=make_toggle_button
-            )
-        )
+        toggle_button_mock = mock.MagicMock(side_effect=make_toggle_button)
         toggle_button_mock.new_with_mnemonic.side_effect = (
             make_mnemonic_toggle_button
         )
 
-        check_button_mock = stack.enter_context(
-            mock.patch.object(
-                gui.Gtk, "CheckButton", side_effect=make_check_button
-            )
-        )
+        check_button_mock = mock.MagicMock(side_effect=make_check_button)
         check_button_mock.new_with_mnemonic.side_effect = (
             make_mnemonic_check_button
         )
 
-        menu_button_mock = stack.enter_context(
-            mock.patch.object(
-                gui.Gtk, "MenuButton", side_effect=make_menu_button
-            )
-        )
+        menu_button_mock = mock.MagicMock(side_effect=make_menu_button)
         menu_button_mock.new.side_effect = make_menu_button
 
-        popover_mock = stack.enter_context(
-            mock.patch.object(
-                gui.Gtk, "Popover", side_effect=make_popover
-            )
-        )
+        popover_mock = mock.MagicMock(side_effect=make_popover)
         popover_mock.new.side_effect = make_popover
 
-        expander_mock = stack.enter_context(
-            mock.patch.object(gui.Gtk, "Expander", side_effect=make_expander)
-        )
+        expander_mock = mock.MagicMock(side_effect=make_expander)
         expander_mock.new_with_mnemonic.side_effect = make_mnemonic_expander
 
-        status_icon_mock = stack.enter_context(
-            mock.patch.object(gui.Gtk, "StatusIcon")
-        )
+        status_icon_mock = mock.MagicMock()
         status_icon_mock.new_from_icon_name.side_effect = make_status_icon
         status_icon_mock.position_menu = object()
 
-        image_mock = stack.enter_context(mock.patch.object(gui.Gtk, "Image"))
-        image_mock.side_effect = make_image
+        image_mock = mock.MagicMock(side_effect=make_image)
         image_mock.new_from_icon_name.side_effect = make_image
+
+        real_require_version = gui.gi.require_version
+
+        def fake_require_version(namespace, version):
+            if namespace == "AyatanaAppIndicator3":
+                return None
+            return real_require_version(namespace, version)
+
+        stack.enter_context(
+            mock.patch.object(
+                gui.gi, "require_version", side_effect=fake_require_version
+            )
+        )
 
         fake_indicator_cls = mock.MagicMock()
         fake_ayatana = types.SimpleNamespace(
@@ -771,94 +770,40 @@ class _HeadlessGuiMixin:
         )
 
         mocks = {
-            "Window": stack.enter_context(mock.patch.object(gui.Gtk, "Window")),
-            "Box": stack.enter_context(
-                mock.patch.object(gui.Gtk, "Box", side_effect=make_box)
-            ),
-            "Frame": stack.enter_context(
-                mock.patch.object(gui.Gtk, "Frame", side_effect=make_frame)
-            ),
-            "ProgressBar": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "ProgressBar", side_effect=make_progress_bar
-                )
-            ),
-            "CssProvider": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "CssProvider", side_effect=make_css_provider
-                )
-            ),
-            "StyleContext": stack.enter_context(
-                mock.patch.object(gui.Gtk, "StyleContext")
-            ),
+            "Window": mock.MagicMock(),
+            "Box": mock.MagicMock(side_effect=make_box),
+            "Frame": mock.MagicMock(side_effect=make_frame),
+            "ProgressBar": mock.MagicMock(side_effect=make_progress_bar),
+            "CssProvider": mock.MagicMock(side_effect=make_css_provider),
+            "StyleContext": mock.MagicMock(),
             "Label": label_mock,
-            "Entry": stack.enter_context(
-                mock.patch.object(gui.Gtk, "Entry", side_effect=_FakeEntry)
-            ),
+            "Entry": mock.MagicMock(side_effect=_FakeEntry),
             "Button": button_mock,
             "ToggleButton": toggle_button_mock,
             "CheckButton": check_button_mock,
             "MenuButton": menu_button_mock,
             "Popover": popover_mock,
-            "ComboBoxText": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "ComboBoxText", side_effect=make_combo_box
-                )
-            ),
+            "ComboBoxText": mock.MagicMock(side_effect=make_combo_box),
             "Expander": expander_mock,
-            "Dialog": stack.enter_context(
-                mock.patch.object(gui.Gtk, "Dialog", side_effect=make_dialog)
-            ),
-            "TextView": stack.enter_context(
-                mock.patch.object(gui.Gtk, "TextView", side_effect=_FakeTextView)
-            ),
-            "ScrolledWindow": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "ScrolledWindow", side_effect=_FakeScrolledWindow
-                )
-            ),
-            "AccelGroup": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "AccelGroup", side_effect=make_accel_group
-                )
-            ),
-            "Menu": stack.enter_context(
-                mock.patch.object(gui.Gtk, "Menu", side_effect=make_menu)
-            ),
-            "MenuItem": stack.enter_context(
-                mock.patch.object(gui.Gtk, "MenuItem", side_effect=_FakeMenuItem)
-            ),
+            "Dialog": mock.MagicMock(side_effect=make_dialog),
+            "TextView": mock.MagicMock(side_effect=_FakeTextView),
+            "ScrolledWindow": mock.MagicMock(side_effect=_FakeScrolledWindow),
+            "AccelGroup": mock.MagicMock(side_effect=make_accel_group),
+            "Menu": mock.MagicMock(side_effect=make_menu),
+            "MenuItem": mock.MagicMock(side_effect=_FakeMenuItem),
             "StatusIcon": status_icon_mock,
             "Image": image_mock,
-            "Separator": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk, "Separator", side_effect=_FakeSeparator
-                )
-            ),
+            "Separator": mock.MagicMock(side_effect=_FakeSeparator),
             "AyatanaAppIndicator3": fake_ayatana,
-            "accelerator_parse": stack.enter_context(
-                mock.patch.object(
-                    gui.Gtk,
-                    "accelerator_parse",
-                    wraps=gui.Gtk.accelerator_parse,
-                )
+            "accelerator_parse": mock.MagicMock(
+                wraps=real_gtk.accelerator_parse
             ),
-            "main_quit": stack.enter_context(
-                mock.patch.object(gui.Gtk, "main_quit")
-            ),
-            "main_level": stack.enter_context(
-                mock.patch.object(gui.Gtk, "main_level", return_value=1)
-            ),
-            "main": stack.enter_context(mock.patch.object(gui.Gtk, "main")),
-            "timeout_add": stack.enter_context(
-                mock.patch.object(gui.GLib, "timeout_add")
-            ),
-            "source_remove": stack.enter_context(
-                mock.patch.object(gui.GLib, "source_remove")
-            ),
-            "idle_add": stack.enter_context(
-                mock.patch.object(gui.GLib, "idle_add")
-            ),
+            "main_quit": mock.MagicMock(),
+            "main_level": mock.MagicMock(return_value=1),
+            "main": mock.MagicMock(),
+            "timeout_add": mock.MagicMock(),
+            "source_remove": mock.MagicMock(),
+            "idle_add": mock.MagicMock(),
             "boxes": created_boxes,
             "frames": created_frames,
             "progress_bars": created_progress_bars,
@@ -877,6 +822,46 @@ class _HeadlessGuiMixin:
             "status_icons": created_status_icons,
             "images": created_images,
         }
+
+        fake_gtk = _DelegatingModule(
+            real_gtk,
+            Window=mocks["Window"],
+            Box=mocks["Box"],
+            Frame=mocks["Frame"],
+            ProgressBar=mocks["ProgressBar"],
+            CssProvider=mocks["CssProvider"],
+            StyleContext=mocks["StyleContext"],
+            Label=mocks["Label"],
+            Entry=mocks["Entry"],
+            Button=mocks["Button"],
+            ToggleButton=mocks["ToggleButton"],
+            CheckButton=mocks["CheckButton"],
+            MenuButton=mocks["MenuButton"],
+            Popover=mocks["Popover"],
+            ComboBoxText=mocks["ComboBoxText"],
+            Expander=mocks["Expander"],
+            Dialog=mocks["Dialog"],
+            TextView=mocks["TextView"],
+            ScrolledWindow=mocks["ScrolledWindow"],
+            AccelGroup=mocks["AccelGroup"],
+            Menu=mocks["Menu"],
+            MenuItem=mocks["MenuItem"],
+            StatusIcon=mocks["StatusIcon"],
+            Image=mocks["Image"],
+            Separator=mocks["Separator"],
+            accelerator_parse=mocks["accelerator_parse"],
+            main_quit=mocks["main_quit"],
+            main_level=mocks["main_level"],
+            main=mocks["main"],
+        )
+        fake_glib = _DelegatingModule(
+            real_glib,
+            timeout_add=mocks["timeout_add"],
+            source_remove=mocks["source_remove"],
+            idle_add=mocks["idle_add"],
+        )
+        stack.enter_context(mock.patch.object(gui, "Gtk", fake_gtk))
+        stack.enter_context(mock.patch.object(gui, "GLib", fake_glib))
 
         if not spawn_threads:
             mocks["Thread"] = stack.enter_context(
