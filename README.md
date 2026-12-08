@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Offline, privacy-first task-drift monitor for Linux/X11.</strong><br/>
-  Zero network access, zero telemetry, ~20 MB RSS, and plain-English <em>"Why?"</em> explanations for every verdict.
+  Zero network access, zero telemetry, lightweight native GTK3 UI, and plain-English <em>"Why?"</em> explanations for every verdict.
 </p>
 
 <p align="center">
