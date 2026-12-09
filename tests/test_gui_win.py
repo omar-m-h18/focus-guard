@@ -114,7 +114,7 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(app.flag_btn.isEnabled())
 
         self.assertEqual(gui_win.main(["--interval", "0"]), 1)
-        self.assertEqual(gui_win.main(["--task", "and the"]), 1)
+        self.assertEqual(gui_win.main(["--task", "!!!"]), 1)
 
     def test_goal_dirty_apply_and_presets(self):
         app, _ = self._make_app(task_keywords="python coding")
