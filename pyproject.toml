@@ -13,7 +13,15 @@ dependencies = []
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
     "Programming Language :: Python :: 3",
+]
+
+[project.optional-dependencies]
+win = [
+    "PySide6>=6.7; sys_platform == 'win32'",
+    "windows-toasts>=1.1; sys_platform == 'win32'",
 ]
 
 [project.urls]

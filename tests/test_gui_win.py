@@ -1,0 +1,383 @@
+"""Headless unit tests for focus_guard.gui_win (PySide6 Windows GUI).
+
+Skips cleanly when PySide6 is not installed (e.g. standard Linux CI/dev),
+and runs under QT_QPA_PLATFORM=offscreen on Windows CI.
+"""
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+try:
+    from PySide6 import QtCore, QtWidgets
+    from focus_guard import gui_win, state
+
+    _PYSIDE6_ERROR = None
+except ImportError as exc:
+    QtCore = None
+    QtWidgets = None
+    gui_win = None
+    state = None
+    _PYSIDE6_ERROR = exc
+
+
+def setUpModule():
+    if _PYSIDE6_ERROR is not None:
+        raise unittest.SkipTest(f"PySide6 not installed: {_PYSIDE6_ERROR}")
+
+
+def _pump_until(qt_app, predicate, timeout=2.0):
+    """Process Qt events until *predicate()* is truthy or *timeout* elapses."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        qt_app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    qt_app.processEvents()
+    return bool(predicate())
+
+
+class TestWinApp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt_app = QtWidgets.QApplication.instance()
+        if cls.qt_app is None:
+            cls.qt_app = QtWidgets.QApplication([])
+        cls.qt_app.setQuitOnLastWindowClosed(False)
+
+    def _make_app(
+        self,
+        task_keywords="python coding",
+        interval=60.0,
+        sound=False,
+        notify_enabled=True,
+        grace_sec=30.0,
+        tray_available=False,
+    ):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+
+        collect_patch = mock.patch(
+            "focus_guard.gui_win.signals.collect",
+            return_value={
+                "win_id": "0x0",
+                "title": None,
+                "cls": None,
+                "pid": None,
+                "proc": None,
+                "cwd": None,
+                "url": None,
+                "idle_ms": None,
+            },
+        )
+        collect_patch.start()
+        self.addCleanup(collect_patch.stop)
+
+        rules_path = os.path.join(tmpdir.name, "rules.json")
+        state_file = os.path.join(tmpdir.name, "state.json")
+        log_file = os.path.join(tmpdir.name, "log.jsonl")
+
+        app = gui_win.WinApp(
+            task_keywords,
+            interval,
+            sound=sound,
+            notify_enabled=notify_enabled,
+            grace_sec=grace_sec,
+            rules_path=rules_path,
+            state_file=state_file,
+            log_file=log_file,
+            tray_available=tray_available,
+        )
+
+        def _cleanup():
+            app.shutdown()
+            app.win.close()
+            app.win.deleteLater()
+            self.qt_app.processEvents()
+
+        self.addCleanup(_cleanup)
+        return app, tmpdir.name
+
+    def test_creation_and_main_validation(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        self.assertEqual(app.task_keywords, "python coding")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard — Ready")
+        self.assertEqual(app.hero_state.text(), "READY")
+        self.assertEqual(app.apply_btn.text(), "Set Goal")
+        self.assertEqual(app.pause_btn.text(), "Pause monitoring")
+        self.assertEqual(app.snooze_btn.text(), "Break 5m")
+        self.assertFalse(app.trust_btn.isEnabled())
+        self.assertFalse(app.flag_btn.isEnabled())
+
+        self.assertEqual(gui_win.main(["--interval", "0"]), 1)
+        self.assertEqual(gui_win.main(["--task", "and the"]), 1)
+
+    def test_goal_dirty_apply_and_presets(self):
+        app, _ = self._make_app(task_keywords="python coding")
+
+        app.task_entry.setText("rust cargo")
+        self.assertTrue(app._goal_dirty)
+        self.assertEqual(app.apply_btn.text(), "Set Goal *")
+        self.assertTrue(app.feedback.text().startswith("Unapplied goal edit"))
+
+        app.apply_btn.click()
+        self.assertEqual(app.task_keywords, "rust cargo")
+        self.assertFalse(app._goal_dirty)
+        self.assertEqual(app.apply_btn.text(), "Set Goal")
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+        self.assertIn("Task updated: rust cargo", app.feedback.text())
+
+        # Empty/stopword-only goal is rejected cleanly
+        app.task_entry.setText("   ")
+        app._apply_task()
+        self.assertEqual(app.feedback.text(), "Enter at least one keyword")
+        self.assertEqual(app.task_keywords, "rust cargo")
+
+        # Quick-start preset applies immediately
+        app._apply_preset("writing docs notes")
+        self.assertEqual(app.task_keywords, "writing docs notes")
+        self.assertFalse(app._goal_dirty)
+
+    def test_pause_and_snooze_transitions(self):
+        app, _ = self._make_app(task_keywords="python coding")
+
+        # Pause and resume
+        app.pause_btn.setChecked(True)
+        self.assertTrue(app._paused)
+        self.assertEqual(app.pause_btn.text(), "Resume monitoring")
+        self.assertEqual(app.hero_state.text(), "PAUSED")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard — Paused")
+
+        app.pause_btn.setChecked(False)
+        self.assertFalse(app._paused)
+        self.assertEqual(app.pause_btn.text(), "Pause monitoring")
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+
+        # Change snooze duration to 15m and start break
+        app.snooze_combo.setCurrentIndex(2)
+        self.assertEqual(app.snooze_btn.text(), "Break 15m")
+        app.snooze_btn.click()
+        self.assertGreater(app.monitor.snooze_remaining(), 0.0)
+        self.assertEqual(app.snooze_btn.text(), "End Break")
+        self.assertTrue(app.hero_state.text().startswith("SNOOZED"))
+        self.assertEqual(app.win.windowTitle(), "Focus Guard — Snoozed")
+
+        # Pause during snooze, then unpause -> stays snoozed
+        app.pause_btn.setChecked(True)
+        self.assertEqual(app.hero_state.text(), "PAUSED")
+        app.pause_btn.setChecked(False)
+        self.assertEqual(app.hero_state.text(), "SNOOZED")
+        self.assertEqual(app.snooze_btn.text(), "End Break")
+
+        # Cancel snooze
+        app.snooze_btn.click()
+        self.assertEqual(app.monitor.snooze_remaining(), 0.0)
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+        self.assertEqual(app.snooze_btn.text(), "Break 15m")
+
+    def test_trust_and_flag_buttons(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        sample = {
+            "win_id": "0x123",
+            "title": "YouTube - Funny Video",
+            "cls": "Chrome_WidgetWin_1",
+            "pid": 42,
+            "proc": "chrome.exe",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.assertTrue(app.trust_btn.isEnabled())
+        self.assertTrue(app.flag_btn.isEnabled())
+        self.assertIn('Trust "chrome.exe"', app.trust_btn.text())
+        self.assertIn('Flag "chrome.exe"', app.flag_btn.text())
+
+        # Trust moves app into trusted_apps and updates status to ON TASK
+        app.trust_btn.click()
+        self.assertIn("chrome.exe", app.rules.list_rules()["trusted_apps"])
+        self.assertIn("(Trusted ✓)", app.trust_btn.text())
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+
+        # Flag removes from trusted_apps and adds to flagged_apps
+        app.flag_btn.click()
+        all_rules = app.rules.list_rules()
+        self.assertNotIn("chrome.exe", all_rules["trusted_apps"])
+        self.assertIn("chrome.exe", all_rules["flagged_apps"])
+        self.assertIn("(Flagged)", app.flag_btn.text())
+        self.assertIn(app.hero_state.text(), ("OFF TASK", "DISTRACTED"))
+
+    def test_compact_hud_mode(self):
+        app, _ = self._make_app()
+        self.assertFalse(app._compact)
+        self.assertFalse(app.preset_widget.isHidden())
+        self.assertFalse(app.fb_widget.isHidden())
+        self.assertFalse(app.expander_widget.isHidden())
+
+        app.compact_btn.setChecked(True)
+        self.assertTrue(app._compact)
+        self.assertTrue(app.preset_widget.isHidden())
+        self.assertTrue(app.fb_widget.isHidden())
+        self.assertTrue(app.expander_widget.isHidden())
+
+        app._accel_toggle_compact()
+        self.assertFalse(app._compact)
+        self.assertFalse(app.compact_btn.isChecked())
+        self.assertFalse(app.preset_widget.isHidden())
+        self.assertFalse(app.fb_widget.isHidden())
+        self.assertFalse(app.expander_widget.isHidden())
+
+    def test_manage_rules_and_daily_summary_dialogs(self):
+        app, tmpdir = self._make_app()
+        log_file = os.path.join(tmpdir, "log.jsonl")
+        state.append_log(
+            {"title": "main.py", "proc": "code.exe", "idle_ms": 0},
+            {"on_task": True, "state": "on_task", "alert": False, "reason": "matched"},
+            log_file=log_file,
+        )
+
+        # Manage rules dialog: add a rule, verify persistence, then remove it
+        def fake_rules_exec(dlg):
+            self.assertEqual(dlg.windowTitle(), "Manage Rules")
+            entry = dlg.findChild(QtWidgets.QLineEdit)
+            self.assertIsNotNone(entry)
+            add_btn = next(
+                b for b in dlg.findChildren(QtWidgets.QPushButton) if b.text() == "Add rule"
+            )
+            entry.setText("slack.exe")
+            add_btn.click()
+            self.assertIn("slack.exe", app.rules.list_rules()["trusted_apps"])
+
+            rm_btns = [
+                b for b in dlg.findChildren(QtWidgets.QPushButton) if b.text() == "Remove"
+            ]
+            self.assertEqual(len(rm_btns), 1)
+            rm_btns[0].click()
+            self.assertNotIn("slack.exe", app.rules.list_rules()["trusted_apps"])
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(
+            QtWidgets.QDialog, "exec", autospec=True, side_effect=fake_rules_exec
+        ):
+            app._on_manage_rules()
+
+        # Daily summary dialog: verify title and formatted summary labels
+        def fake_summary_exec(dlg):
+            self.assertEqual(dlg.windowTitle(), "Focus Summary")
+            texts = [lbl.text() for lbl in dlg.findChildren(QtWidgets.QLabel)]
+            self.assertGreaterEqual(len(texts), 2)
+            joined = "\n".join(texts)
+            self.assertIn("Focus rate", joined)
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(
+            QtWidgets.QDialog, "exec", autospec=True, side_effect=fake_summary_exec
+        ):
+            app._on_show_summary()
+
+    def test_system_tray_minimize_and_restore(self):
+        app, _ = self._make_app(tray_available=True)
+        self.assertIsNotNone(app._tray)
+        self.assertTrue(app.win.isVisible())
+
+        # Closing window minimizes to tray instead of quitting
+        app.win.close()
+        self.assertFalse(app.win.isVisible())
+        self.assertFalse(app._stopped)
+        self.assertEqual(
+            app.feedback.text(),
+            "Minimized to tray — Focus Guard is still monitoring",
+        )
+        self.assertEqual(app._tray_show_action.text(), "Show Window")
+
+        # Tray click restores window
+        app._on_tray_activated(QtWidgets.QSystemTrayIcon.ActivationReason.Trigger)
+        self.assertTrue(app.win.isVisible())
+        self.assertEqual(app._tray_show_action.text(), "Hide Window")
+
+    def test_thread_safe_notification_callback_signals(self):
+        app, _ = self._make_app(
+            task_keywords="python coding",
+            notify_enabled=True,
+            grace_sec=0.0,
+        )
+        app.rules.flag_app("youtube.exe")
+
+        shown = threading.Event()
+        captured = {}
+
+        def fake_notify_actionable(
+            title, message, on_trust=None, on_snooze=None, urgency="normal"
+        ):
+            captured["title"] = title
+            captured["message"] = message
+            captured["on_trust"] = on_trust
+            captured["on_snooze"] = on_snooze
+            captured["urgency"] = urgency
+            shown.set()
+            return True
+
+        with mock.patch(
+            "focus_guard.gui_win.notify_actionable",
+            side_effect=fake_notify_actionable,
+        ):
+            app._on_sample(
+                app._generation,
+                {
+                    "win_id": "0x999",
+                    "title": "YouTube",
+                    "cls": "Chrome_WidgetWin_1",
+                    "pid": 88,
+                    "proc": "youtube.exe",
+                    "cwd": None,
+                    "url": None,
+                    "idle_ms": 0,
+                },
+            )
+            self.assertTrue(shown.wait(timeout=2.0))
+
+        # Simulate background COM MTA thread invoking toast callbacks
+        t_trust = threading.Thread(target=captured["on_trust"], daemon=True)
+        t_trust.start()
+        t_trust.join(timeout=1.0)
+        self.assertTrue(
+            _pump_until(
+                self.qt_app,
+                lambda: "youtube.exe" in app.rules.list_rules()["trusted_apps"],
+            )
+        )
+
+        t_snooze = threading.Thread(target=captured["on_snooze"], daemon=True)
+        t_snooze.start()
+        t_snooze.join(timeout=1.0)
+        self.assertTrue(
+            _pump_until(self.qt_app, lambda: app.monitor.snooze_remaining() > 0.0)
+        )
+
+        # Notification failure on alert thread surfaces feedback on GUI thread
+        err_done = threading.Event()
+
+        def failing_notify(*_args, **_kwargs):
+            err_done.set()
+            return False
+
+        with mock.patch(
+            "focus_guard.gui_win.notify_actionable", side_effect=failing_notify
+        ):
+            app._alert_q.put_nowait(("Alert msg", True, False, "normal", "youtube.exe"))
+            self.assertTrue(err_done.wait(timeout=2.0))
+
+        self.assertTrue(
+            _pump_until(
+                self.qt_app,
+                lambda: "Desktop notification unavailable" in app.feedback.text(),
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

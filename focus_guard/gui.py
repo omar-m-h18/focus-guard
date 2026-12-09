@@ -18,14 +18,18 @@ import threading
 import time
 from collections import deque
 
-import gi
+if sys.platform != "win32":
+    import gi
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-gi.require_version("GLib", "2.0")
-gi.require_version("Pango", "1.0")
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("GLib", "2.0")
+    gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+    from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+else:
+    gi = None  # type: ignore[assignment]
+    Gdk = GLib = Gtk = Pango = None  # type: ignore[assignment]
 
 from . import signals, state, summary  # noqa: E402
 from .matcher import Task  # noqa: E402
@@ -1825,6 +1829,10 @@ class App:
 
 
 def main(argv=None):
+    if sys.platform == "win32":
+        from . import gui_win
+
+        return gui_win.main(argv)
     p = argparse.ArgumentParser(
         prog="focus-guard-gui",
         description="Launch the Focus Guard GTK3 desktop task-drift monitor.",

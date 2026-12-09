@@ -42,9 +42,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Windows dependencies
+        run: python -m pip install PySide6 windows-toasts
+
       - name: Syntax check (py_compile)
         shell: bash
         run: python -m py_compile focus_guard/*.py focus_guard/backends/*.py
 
       - name: Run unit test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -v

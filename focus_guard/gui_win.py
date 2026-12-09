@@ -1,0 +1,1572 @@
+"""focus-guard Windows PySide6 GUI.
+
+Mirrors the Focus Guard GTK3 desktop UX on Windows using PySide6 (Qt6) and
+``QSystemTrayIcon``, with a thread-safe ``QtCore.Signal`` bridge for both the
+background signal collector and ``windows-toasts`` COM MTA callbacks.
+
+Requires: PySide6. Run:
+    python -m focus_guard.gui --task "python coding" [--interval 1]
+"""
+
+import argparse
+import math
+import os
+import queue
+import sys
+import threading
+import time
+from collections import deque
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from . import signals, state, summary
+from .matcher import Task
+from .monitor import Monitor
+from .notifier import bell, notify_actionable
+from .session import (
+    DEFAULT_TASK,
+    GOAL_PRESETS,
+    GRACE_CHOICES,
+    MAX_ITEMS,
+    SNOOZE_CHOICES,
+    SNOOZE_SEC,
+    format_session_text,
+    truncate_app_name,
+)
+
+_BADGE_STYLES = {
+    "fg-on": "background-color: #1f7a34; color: #ffffff;",
+    "fg-grace": "background-color: #f2cc60; color: #1f2328;",
+    "fg-strayed": "background-color: #cf222e; color: #ffffff;",
+    "fg-paused": "background-color: rgba(128, 128, 128, 0.16); color: palette(window-text);",
+    "fg-snoozed": (
+        "background-color: rgba(9, 105, 218, 0.16); color: #0969da;"
+        " border: 1px solid rgba(9, 105, 218, 0.35);"
+    ),
+}
+
+_GRACE_BAR_COLORS = {
+    "fg-grace-bar": "#d4a72c",
+    "fg-strayed-bar": "#cf222e",
+}
+
+_WINDOW_QSS = """
+QFrame#fgCard {
+    background-color: palette(base);
+    border: 1px solid palette(mid);
+    border-radius: 8px;
+}
+QLabel#fgHeroBadge {
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-weight: bold;
+    font-size: 13pt;
+}
+QLabel#fgWhy {
+    font-size: 11pt;
+    font-weight: 500;
+}
+QLabel#fgMuted {
+    color: palette(placeholder-text);
+}
+QLabel#fgMeta {
+    color: palette(placeholder-text);
+    font-size: 9pt;
+}
+QLabel#fgAlertBanner {
+    background-color: #cf222e;
+    color: #ffffff;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-weight: 600;
+}
+"""
+
+
+class _SignalBridge(QtCore.QObject):
+    """Thread-safe Qt signal bridge for collector, alert, and toast callbacks."""
+
+    sample_ready = QtCore.Signal(int, object)
+    alert_error = QtCore.Signal(str)
+    trust_requested = QtCore.Signal(str)
+    snooze_requested = QtCore.Signal()
+
+
+class _MainWindow(QtWidgets.QWidget):
+    """Top-level window that delegates close events to the WinApp controller."""
+
+    def __init__(self, app_controller):
+        super().__init__()
+        self._app_controller = app_controller
+
+    def closeEvent(self, event):
+        if self._app_controller._handle_close_event():
+            event.ignore()
+            return
+        self._app_controller.shutdown()
+        event.accept()
+
+
+class WinApp:
+    """Main PySide6 application controller for Focus Guard on Windows."""
+
+    def __init__(
+        self,
+        task_keywords,
+        interval,
+        sound=False,
+        notify_enabled=True,
+        grace_sec=30.0,
+        rules_path=None,
+        state_file=None,
+        log_file=None,
+        tray_available=None,
+    ):
+        self.grace_sec = max(0.0, float(grace_sec))
+        if rules_path is not None:
+            rules_dir = os.path.dirname(rules_path)
+            if state_file is None:
+                state_file = os.path.join(rules_dir, "state.json")
+            if log_file is None:
+                log_file = os.path.join(rules_dir, "log.jsonl")
+        else:
+            if state_file is None:
+                state_file = state.DEFAULT_STATE_FILE
+            if log_file is None:
+                log_file = state.DEFAULT_LOG_FILE
+
+        self.monitor = Monitor(
+            task_keywords,
+            grace_sec=self.grace_sec,
+            rules_path=rules_path,
+            state_file=state_file,
+            log_file=log_file,
+        )
+        self.sound = bool(sound)
+        self.notify_enabled = bool(notify_enabled)
+        self._paused = False
+        self._updating_pause_btn = False
+        self._active_task_text = self.task_keywords
+        self._goal_dirty = False
+        self._compact = False
+        self._updating_compact_btn = False
+        self.items = deque(maxlen=MAX_ITEMS)
+        self._stopped = False
+        self._quitting = False
+        self._collecting = False
+        self._generation = 0
+        self._collect_q = queue.Queue(maxsize=1)
+        self._alert_q = queue.Queue()
+        self._last_sample = None
+        self._last_title = None
+        self._last_hero_state = "READY"
+        self._last_why_text = "Why: Waiting for active window…"
+        self._last_window_text = "Window: -"
+        self._focused_sec = 0.0
+        self._off_sec = 0.0
+        self._alert_count = 0
+        self._last_eval_ts = None
+        self._last_log_key = None
+
+        self._bridge = _SignalBridge()
+        self._bridge.sample_ready.connect(self._on_sample)
+        self._bridge.alert_error.connect(self._on_alert_error)
+        self._bridge.trust_requested.connect(self._on_trust_app)
+        self._bridge.snooze_requested.connect(self._start_snooze)
+
+        self.win = _MainWindow(self)
+        self.win.setStyleSheet(_WINDOW_QSS)
+        self.win.setWindowIcon(self._std_icon(QtWidgets.QStyle.StandardPixmap.SP_ComputerIcon))
+        self.win.resize(640, 420)
+        self._set_title_state("Ready")
+
+        root = QtWidgets.QVBoxLayout(self.win)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+        self._root_layout = root
+
+        # Goal row
+        goal_row = QtWidgets.QHBoxLayout()
+        goal_row.setSpacing(8)
+        goal_lbl = QtWidgets.QLabel("What are you working on?")
+        self.task_entry = QtWidgets.QLineEdit()
+        self.task_entry.setText(self.task_keywords)
+        self.task_entry.setPlaceholderText("e.g. antigravity terminal, python coding")
+        self.task_entry.setToolTip(
+            "Describe your current goal in plain English. "
+            "Press Enter to apply, or Escape to revert (Ctrl+L to focus)."
+        )
+        goal_lbl.setBuddy(self.task_entry)
+        self.task_entry.returnPressed.connect(self._apply_task)
+        self.task_entry.textChanged.connect(self._sync_goal_dirty_state)
+
+        self.apply_btn = QtWidgets.QPushButton("Set Goal")
+        self.apply_btn.setToolTip("Apply the goal and reset focus drift detection (Enter)")
+        self.apply_btn.clicked.connect(self._apply_task)
+
+        self.compact_btn = QtWidgets.QPushButton("Compact")
+        self.compact_btn.setCheckable(True)
+        self.compact_btn.setToolTip("Toggle compact corner HUD mode (Ctrl+M)")
+        self.compact_btn.toggled.connect(self._on_compact_toggled)
+
+        goal_row.addWidget(goal_lbl)
+        goal_row.addWidget(self.task_entry, 1)
+        goal_row.addWidget(self.apply_btn)
+        goal_row.addWidget(self.compact_btn)
+        root.addLayout(goal_row)
+
+        # Hero status card
+        hero_frame = QtWidgets.QFrame()
+        hero_frame.setObjectName("fgCard")
+        hero_layout = QtWidgets.QVBoxLayout(hero_frame)
+        hero_layout.setContentsMargins(14, 14, 14, 14)
+        hero_layout.setSpacing(6)
+
+        hero_header = QtWidgets.QHBoxLayout()
+        hero_header.setSpacing(8)
+        self.hero_icon = QtWidgets.QLabel()
+        self._set_hero_icon("fg-paused")
+        self.hero_state = QtWidgets.QLabel(self._last_hero_state)
+        self.hero_state.setObjectName("fgHeroBadge")
+        self.hero_state.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._set_hero_style("fg-paused")
+        self.status = self.hero_state
+        hero_header.addWidget(self.hero_icon)
+        hero_header.addWidget(self.hero_state)
+        hero_header.addStretch(1)
+        hero_layout.addLayout(hero_header)
+
+        self.grace_bar = QtWidgets.QProgressBar()
+        self.grace_bar.setRange(0, 100)
+        self.grace_bar.setTextVisible(True)
+        self.grace_bar.hide()
+        self._set_grace_bar_style("fg-grace-bar")
+        hero_layout.addWidget(self.grace_bar)
+
+        self.alert_banner = QtWidgets.QLabel("")
+        self.alert_banner.setObjectName("fgAlertBanner")
+        self.alert_banner.setWordWrap(True)
+        self.alert_banner.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.alert_banner.hide()
+        hero_layout.addWidget(self.alert_banner)
+
+        self.why_label = QtWidgets.QLabel(self._last_why_text)
+        self.why_label.setObjectName("fgWhy")
+        self.why_label.setWordWrap(True)
+        self.why_label.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        hero_layout.addWidget(self.why_label)
+
+        self.window_label = QtWidgets.QLabel(self._last_window_text)
+        self.window_label.setObjectName("fgMuted")
+        self.window_label.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        hero_layout.addWidget(self.window_label)
+
+        self.session_label = QtWidgets.QLabel(
+            format_session_text(self._focused_sec, self._off_sec, self._alert_count)
+        )
+        self.session_label.setObjectName("fgMeta")
+        hero_layout.addWidget(self.session_label)
+        root.addWidget(hero_frame)
+
+        # Primary action bar
+        ctrl_row = QtWidgets.QHBoxLayout()
+        ctrl_row.setSpacing(8)
+        self.pause_btn = QtWidgets.QPushButton("Pause monitoring")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setToolTip(
+            "Pause or resume window sampling and drift detection (Ctrl+P)"
+        )
+        self.pause_btn.toggled.connect(self._on_pause_toggled)
+        ctrl_row.addWidget(self.pause_btn)
+
+        self.snooze_btn = QtWidgets.QPushButton("Break 5m")
+        self.snooze_btn.setToolTip(
+            "Pause monitoring for a break with automatic resume (Ctrl+B)"
+        )
+        self.snooze_btn.clicked.connect(self._on_snooze_clicked)
+        ctrl_row.addWidget(self.snooze_btn)
+
+        self.snooze_combo = QtWidgets.QComboBox()
+        default_snooze_idx = 1
+        for i, sec in enumerate(SNOOZE_CHOICES):
+            self.snooze_combo.addItem(f"{sec // 60}m", sec)
+            if sec == SNOOZE_SEC:
+                default_snooze_idx = i
+        self.snooze_combo.setCurrentIndex(default_snooze_idx)
+        self.snooze_combo.setToolTip("Break duration")
+        self.snooze_combo.currentIndexChanged.connect(self._on_snooze_duration_changed)
+        ctrl_row.addWidget(self.snooze_combo)
+
+        sep = QtWidgets.QFrame()
+        sep.setFrameShape(QtWidgets.QFrame.Shape.VLine)
+        sep.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
+        ctrl_row.addWidget(sep)
+
+        self.trust_btn = QtWidgets.QPushButton("Trust this app")
+        self.trust_btn.setToolTip("Always treat the active application as on-task")
+        self.trust_btn.clicked.connect(lambda: self._on_trust_app())
+        ctrl_row.addWidget(self.trust_btn)
+
+        self.flag_btn = QtWidgets.QPushButton("Flag as distraction")
+        self.flag_btn.setToolTip("Always treat the active application as a distraction")
+        self.flag_btn.clicked.connect(self._on_flag_app)
+        ctrl_row.addWidget(self.flag_btn)
+        ctrl_row.addStretch(1)
+        self._update_app_buttons()
+        root.addLayout(ctrl_row)
+
+        # Secondary bar (summary, rules, settings)
+        self.fb_widget = QtWidgets.QWidget()
+        fb_row = QtWidgets.QHBoxLayout(self.fb_widget)
+        fb_row.setContentsMargins(0, 0, 0, 0)
+        fb_row.setSpacing(8)
+
+        summary_btn = QtWidgets.QPushButton("Daily summary…")
+        summary_btn.setToolTip("View today's and 7-day focus summary")
+        summary_btn.clicked.connect(self._on_show_summary)
+        fb_row.addWidget(summary_btn)
+
+        manage_btn = QtWidgets.QPushButton("Manage rules…")
+        manage_btn.setToolTip("View and remove saved trusted or flagged rules")
+        manage_btn.clicked.connect(self._on_manage_rules)
+        fb_row.addWidget(manage_btn)
+        fb_row.addStretch(1)
+
+        self.settings_btn = QtWidgets.QPushButton("Settings")
+        self.settings_btn.setToolTip(
+            "Configure notifications, alert sound, and nudge delay"
+        )
+        settings_menu = QtWidgets.QMenu(self.settings_btn)
+        settings_container = QtWidgets.QWidget(settings_menu)
+        pop_layout = QtWidgets.QVBoxLayout(settings_container)
+        pop_layout.setContentsMargins(10, 8, 10, 8)
+        pop_layout.setSpacing(8)
+
+        self.notify_chk = QtWidgets.QCheckBox("Notifications")
+        self.notify_chk.setChecked(self.notify_enabled)
+        self.notify_chk.setToolTip("Show desktop notifications when straying from task")
+        self.notify_chk.toggled.connect(self._on_notify_toggled)
+        pop_layout.addWidget(self.notify_chk)
+
+        self.sound_chk = QtWidgets.QCheckBox("Sound")
+        self.sound_chk.setChecked(self.sound)
+        self.sound_chk.setToolTip("Play alert bell sound when straying from task")
+        self.sound_chk.toggled.connect(self._on_sound_toggled)
+        pop_layout.addWidget(self.sound_chk)
+
+        delay_row = QtWidgets.QHBoxLayout()
+        delay_row.setSpacing(8)
+        grace_lbl = QtWidgets.QLabel("Nudge delay:")
+        self.grace_combo = QtWidgets.QComboBox()
+        for sec in GRACE_CHOICES:
+            self.grace_combo.addItem(f"{sec}s", sec)
+        closest_idx = min(
+            range(len(GRACE_CHOICES)),
+            key=lambda i: abs(GRACE_CHOICES[i] - self.grace_sec),
+        )
+        self.grace_combo.setCurrentIndex(closest_idx)
+        self.grace_combo.setToolTip("Seconds off-task before alerting")
+        self.grace_combo.currentIndexChanged.connect(self._on_grace_changed)
+        delay_row.addWidget(grace_lbl)
+        delay_row.addWidget(self.grace_combo)
+        pop_layout.addLayout(delay_row)
+
+        settings_action = QtWidgets.QWidgetAction(settings_menu)
+        settings_action.setDefaultWidget(settings_container)
+        settings_menu.addAction(settings_action)
+        self.settings_btn.setMenu(settings_menu)
+        fb_row.addWidget(self.settings_btn)
+        root.addWidget(self.fb_widget)
+
+        # Starter goal presets
+        self.preset_widget = QtWidgets.QWidget()
+        preset_row = QtWidgets.QHBoxLayout(self.preset_widget)
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(6)
+        preset_lbl = QtWidgets.QLabel("Quick start:")
+        preset_lbl.setObjectName("fgMuted")
+        preset_row.addWidget(preset_lbl)
+        for label, goal in GOAL_PRESETS:
+            btn = QtWidgets.QPushButton(label)
+            btn.setToolTip(f"Set goal to: {goal}")
+            btn.clicked.connect(lambda _checked=False, g=goal: self._apply_preset(g))
+            preset_row.addWidget(btn)
+        preset_row.addStretch(1)
+        root.addWidget(self.preset_widget)
+
+        # Feedback label
+        initial_feedback = (
+            "Tip: Enter what you're working on above or pick a Quick start preset."
+            if self.task_keywords == DEFAULT_TASK
+            else ""
+        )
+        self.feedback = QtWidgets.QLabel(initial_feedback)
+        self.feedback.setWordWrap(True)
+        self.feedback.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        root.addWidget(self.feedback)
+        self._sync_goal_dirty_state()
+
+        # Collapsible activity log
+        self.expander_widget = QtWidgets.QWidget()
+        exp_layout = QtWidgets.QVBoxLayout(self.expander_widget)
+        exp_layout.setContentsMargins(0, 0, 0, 0)
+        exp_layout.setSpacing(4)
+
+        self.expander_btn = QtWidgets.QPushButton("▶ Recent activity")
+        self.expander_btn.setCheckable(True)
+        self.expander_btn.setFlat(True)
+        self.expander_btn.setStyleSheet("text-align: left; font-weight: 500;")
+        self.expander_btn.toggled.connect(self._on_expander_toggled)
+        exp_layout.addWidget(self.expander_btn)
+
+        self.activity_panel = QtWidgets.QWidget()
+        act_layout = QtWidgets.QVBoxLayout(self.activity_panel)
+        act_layout.setContentsMargins(0, 0, 0, 0)
+        act_layout.setSpacing(6)
+
+        self.text = QtWidgets.QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setMinimumHeight(140)
+        mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        self.text.setFont(mono)
+        act_layout.addWidget(self.text, 1)
+
+        clear_row = QtWidgets.QHBoxLayout()
+        clear_row.addStretch(1)
+        clear_btn = QtWidgets.QPushButton("Clear history")
+        clear_btn.setToolTip(
+            "Clear the activity log without resetting drift detection"
+        )
+        clear_btn.clicked.connect(self._clear_history)
+        clear_row.addWidget(clear_btn)
+        act_layout.addLayout(clear_row)
+
+        self.activity_panel.hide()
+        exp_layout.addWidget(self.activity_panel, 1)
+        root.addWidget(self.expander_widget, 1)
+
+        # Keyboard shortcuts
+        self._shortcuts = []
+        for seq, cb in (
+            ("Ctrl+Q", self._accel_quit),
+            ("Ctrl+L", self._accel_focus_goal),
+            ("Ctrl+P", self._accel_toggle_pause),
+            ("Ctrl+B", self._accel_toggle_break),
+            ("Ctrl+M", self._accel_toggle_compact),
+            ("Escape", self._accel_escape),
+        ):
+            sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self.win)
+            sc.activated.connect(cb)
+            self._shortcuts.append(sc)
+
+        # System tray
+        self._tray = None
+        self._tray_show_action = None
+        self._tray_pause_action = None
+        self._tray_snooze_action = None
+        if tray_available is None:
+            tray_available = QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()
+        if tray_available:
+            self._init_tray()
+
+        # Background worker threads
+        threading.Thread(
+            target=self._collector_loop, daemon=True, name="fg-collector"
+        ).start()
+        threading.Thread(
+            target=self._alert_loop, daemon=True, name="fg-alert"
+        ).start()
+
+        self.win.show()
+        interval_ms = max(50, int(round(float(interval) * 1000.0)))
+        self._sample_timer = QtCore.QTimer(self.win)
+        self._sample_timer.setInterval(interval_ms)
+        self._sample_timer.timeout.connect(self._sample_cb)
+        self._sample_timer.start()
+
+    # -- Monitor pass-through properties ------------------------------
+    @property
+    def task_keywords(self):
+        return self.monitor.task_keywords
+
+    @task_keywords.setter
+    def task_keywords(self, value):
+        self.monitor.task_keywords = value
+
+    @property
+    def task(self):
+        return self.monitor.task
+
+    @task.setter
+    def task(self, value):
+        self.monitor.task = value
+
+    @property
+    def rules(self):
+        return self.monitor.rules
+
+    @rules.setter
+    def rules(self, value):
+        self.monitor.rules = value
+
+    @property
+    def evaluator(self):
+        return self.monitor.evaluator
+
+    @evaluator.setter
+    def evaluator(self, value):
+        self.monitor.evaluator = value
+
+    @property
+    def detector(self):
+        return self.monitor.detector
+
+    @detector.setter
+    def detector(self, value):
+        self.monitor.detector = value
+
+    @property
+    def prev_alert(self):
+        return self.monitor.prev_alert
+
+    @prev_alert.setter
+    def prev_alert(self, value):
+        self.monitor.prev_alert = value
+
+    @property
+    def prev_state(self):
+        return self.monitor.prev_state
+
+    @prev_state.setter
+    def prev_state(self, value):
+        self.monitor.prev_state = value
+
+    # -- Icons & styles -----------------------------------------------
+    def _std_icon(self, sp):
+        return self.win.style().standardIcon(sp)
+
+    def _icon_for_style(self, badge_cls):
+        sp_map = {
+            "fg-on": QtWidgets.QStyle.StandardPixmap.SP_DialogApplyButton,
+            "fg-grace": QtWidgets.QStyle.StandardPixmap.SP_MessageBoxWarning,
+            "fg-strayed": QtWidgets.QStyle.StandardPixmap.SP_MessageBoxCritical,
+            "fg-paused": QtWidgets.QStyle.StandardPixmap.SP_MediaPause,
+            "fg-snoozed": QtWidgets.QStyle.StandardPixmap.SP_BrowserReload,
+        }
+        return self._std_icon(
+            sp_map.get(badge_cls, QtWidgets.QStyle.StandardPixmap.SP_ComputerIcon)
+        )
+
+    def _set_hero_icon(self, badge_cls):
+        icon = self._icon_for_style(badge_cls)
+        self.hero_icon.setPixmap(icon.pixmap(20, 20))
+
+    def _set_hero_style(self, cls_name):
+        style = _BADGE_STYLES.get(cls_name, _BADGE_STYLES["fg-paused"])
+        self.hero_state.setStyleSheet(style)
+
+    def _set_grace_bar_style(self, cls_name):
+        color = _GRACE_BAR_COLORS.get(cls_name, "#d4a72c")
+        self.grace_bar.setStyleSheet(
+            f"QProgressBar::chunk {{ background-color: {color}; }}"
+        )
+
+    # -- Tray lifecycle -----------------------------------------------
+    def _init_tray(self):
+        tray = QtWidgets.QSystemTrayIcon(
+            self._icon_for_style("fg-paused"), parent=self.win
+        )
+        tray.setToolTip("Focus Guard — Ready")
+        menu = QtWidgets.QMenu(self.win)
+
+        self._tray_show_action = menu.addAction("Hide Window")
+        self._tray_show_action.triggered.connect(self._toggle_window_visibility)
+        menu.addSeparator()
+
+        self._tray_pause_action = menu.addAction("Pause monitoring")
+        self._tray_pause_action.triggered.connect(self._tray_toggle_pause)
+
+        self._tray_snooze_action = menu.addAction(self._tray_break_label())
+        self._tray_snooze_action.triggered.connect(self._on_snooze_clicked)
+        menu.addSeparator()
+
+        quit_action = menu.addAction("Quit")
+        quit_action.triggered.connect(self._accel_quit)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+        self._update_tray_labels()
+
+    def _on_tray_activated(self, reason):
+        if reason in (
+            QtWidgets.QSystemTrayIcon.ActivationReason.Trigger,
+            QtWidgets.QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_window_visibility()
+
+    def _update_tray(self, tooltip, badge_cls="fg-paused"):
+        if self._tray is None:
+            return
+        self._tray.setToolTip(tooltip)
+        self._tray.setIcon(self._icon_for_style(badge_cls))
+
+    def _update_tray_labels(self):
+        if self._tray is None:
+            return
+        if self._tray_show_action is not None:
+            self._tray_show_action.setText(
+                "Hide Window" if self.win.isVisible() else "Show Window"
+            )
+        if self._tray_pause_action is not None:
+            self._tray_pause_action.setText(
+                "Resume monitoring" if self._paused else "Pause monitoring"
+            )
+        if self._tray_snooze_action is not None:
+            self._tray_snooze_action.setText(
+                "End Break"
+                if self.monitor.snooze_remaining() > 0
+                else self._tray_break_label()
+            )
+
+    def _hide_to_tray(self):
+        self.win.hide()
+        self.feedback.setText("Minimized to tray — Focus Guard is still monitoring")
+        self._update_tray_labels()
+
+    def _show_window(self):
+        self.win.showNormal()
+        self.win.raise_()
+        self.win.activateWindow()
+        self._update_tray_labels()
+
+    def _toggle_window_visibility(self):
+        if self.win.isVisible():
+            self._hide_to_tray()
+        else:
+            self._show_window()
+
+    def _handle_close_event(self):
+        if not self._quitting and self._tray is not None:
+            self._hide_to_tray()
+            return True
+        return False
+
+    # -- Shortcuts & window toggles -----------------------------------
+    def _accel_focus_goal(self):
+        self.task_entry.setFocus()
+        self.task_entry.selectAll()
+
+    def _accel_toggle_pause(self):
+        self._tray_toggle_pause()
+
+    def _accel_toggle_break(self):
+        self._on_snooze_clicked()
+
+    def _accel_toggle_compact(self):
+        target = not self._compact
+        self._updating_compact_btn = True
+        try:
+            self.compact_btn.setChecked(target)
+        finally:
+            self._updating_compact_btn = False
+        if self._compact != target:
+            self._on_compact_toggled(target)
+
+    def _accel_escape(self):
+        if self.task_entry.hasFocus() and self._goal_dirty:
+            self.task_entry.setText(self._active_task_text)
+            self._sync_goal_dirty_state()
+            return
+        if self._tray is not None:
+            self._hide_to_tray()
+
+    def _accel_quit(self):
+        self._quitting = True
+        self.shutdown()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _on_compact_toggled(self, checked):
+        if self._updating_compact_btn:
+            return
+        compact = bool(checked)
+        self._compact = compact
+        for widget in (self.preset_widget, self.fb_widget, self.expander_widget):
+            widget.setVisible(not compact)
+
+    def _on_expander_toggled(self, expanded):
+        self.expander_btn.setText(
+            "▼ Recent activity" if expanded else "▶ Recent activity"
+        )
+        self.activity_panel.setVisible(bool(expanded))
+
+    def shutdown(self):
+        """Stop timers, worker threads, and tray icon cleanly."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self._quitting = True
+        if getattr(self, "_sample_timer", None) is not None:
+            self._sample_timer.stop()
+        for q in (self._collect_q, self._alert_q):
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
+        if self._tray is not None:
+            self._tray.hide()
+            self._tray = None
+        try:
+            self.monitor.mark_stopped()
+        except Exception:
+            pass
+
+    # -- Visual state helpers -----------------------------------------
+    def _update_session_label(self):
+        self.session_label.setText(
+            format_session_text(self._focused_sec, self._off_sec, self._alert_count)
+        )
+
+    def _current_app_name(self):
+        if not self._last_sample:
+            return ""
+        proc = (self._last_sample.get("proc") or "").strip()
+        cls = (self._last_sample.get("cls") or "").strip()
+        return proc or cls
+
+    def _update_app_buttons(self):
+        app_name = self._current_app_name()
+        has_app = bool(app_name)
+        if has_app:
+            display = truncate_app_name(app_name)
+            all_rules = self.rules.list_rules()
+            low = app_name.lower()
+            is_trusted = low in {r.lower() for r in all_rules.get("trusted_apps", ())}
+            is_flagged = low in {r.lower() for r in all_rules.get("flagged_apps", ())}
+            self.trust_btn.setText(
+                f'Trust "{display}" (Trusted ✓)' if is_trusted else f'Trust "{display}"'
+            )
+            self.flag_btn.setText(
+                f'Flag "{display}" (Flagged)' if is_flagged else f'Flag "{display}"'
+            )
+        else:
+            self.trust_btn.setText("Trust this app")
+            self.flag_btn.setText("Flag as distraction")
+        self.trust_btn.setEnabled(has_app)
+        self.flag_btn.setEnabled(has_app)
+
+    def _set_title_state(self, state_label):
+        title = f"Focus Guard — {state_label}"
+        if title != self._last_title:
+            self._last_title = title
+            self.win.setWindowTitle(title)
+
+    def _apply_visual_state(
+        self,
+        hero_text,
+        why_text,
+        title_state,
+        badge_cls,
+        tray_tip,
+        show_banner=False,
+        banner_text="",
+        show_grace=False,
+        grace_frac=0.0,
+        grace_text="",
+    ):
+        """Apply synchronized status, banner, grace bar, title, and tray state."""
+        self.hero_state.setText(hero_text)
+        self._set_hero_style(badge_cls)
+        self._set_hero_icon(badge_cls)
+        self.why_label.setText(f"Why: {why_text}" if not why_text.startswith("Why:") else why_text)
+        self._set_title_state(title_state)
+        if show_banner:
+            self.alert_banner.setText(banner_text)
+            self.alert_banner.show()
+        else:
+            self.alert_banner.setText("")
+            self.alert_banner.hide()
+        if show_grace:
+            self.grace_bar.setValue(max(0, min(100, int(round(grace_frac * 100)))))
+            self.grace_bar.setFormat(grace_text)
+            self.grace_bar.show()
+        else:
+            self.grace_bar.hide()
+        self._update_tray(tray_tip, badge_cls=badge_cls)
+        self._update_tray_labels()
+
+    # -- UI handlers --------------------------------------------------
+    def _set_pause_btn_active(self, active):
+        self._updating_pause_btn = True
+        try:
+            self.pause_btn.setChecked(bool(active))
+        finally:
+            self._updating_pause_btn = False
+
+    def _tray_toggle_pause(self):
+        target = not self._paused
+        self._set_pause_btn_active(target)
+        if self._paused != target:
+            self._on_pause_toggled(target)
+
+    def _on_pause_toggled(self, checked):
+        if self._updating_pause_btn:
+            return
+        if checked:
+            self._paused = True
+            self._last_eval_ts = None
+            self.pause_btn.setText("Resume monitoring")
+            self._apply_visual_state(
+                hero_text="PAUSED",
+                why_text="Monitoring paused by user",
+                title_state="Paused",
+                badge_cls="fg-paused",
+                tray_tip="Focus Guard — Paused",
+                show_banner=False,
+                show_grace=False,
+            )
+        else:
+            self._paused = False
+            self._last_eval_ts = None
+            self.pause_btn.setText("Pause monitoring")
+            self._generation += 1
+            rem = self.monitor.snooze_remaining()
+            if rem > 0:
+                mins = max(1, int((rem + 59) // 60))
+                self.snooze_btn.setText("End Break")
+                self._apply_visual_state(
+                    hero_text="SNOOZED",
+                    why_text=f"On break ({mins}m left)",
+                    title_state="Snoozed",
+                    badge_cls="fg-snoozed",
+                    tray_tip=f"Focus Guard — Snoozed ({mins}m)",
+                    show_banner=False,
+                    show_grace=False,
+                )
+            else:
+                self.snooze_btn.setText(self._break_btn_label())
+                self._apply_visual_state(
+                    hero_text="ON TASK",
+                    why_text="Monitoring resumed",
+                    title_state="On task",
+                    badge_cls="fg-on",
+                    tray_tip="Focus Guard — On task",
+                    show_banner=False,
+                    show_grace=False,
+                )
+
+    def _selected_snooze_sec(self):
+        data = self.snooze_combo.currentData()
+        if isinstance(data, int) and data > 0:
+            return data
+        return SNOOZE_SEC
+
+    def _break_btn_label(self):
+        mins = max(1, int(round(self._selected_snooze_sec() / 60)))
+        return f"Break {mins}m"
+
+    def _tray_break_label(self):
+        return self._break_btn_label()
+
+    def _on_snooze_duration_changed(self, _idx):
+        if self.monitor.snooze_remaining() <= 0:
+            self.snooze_btn.setText(self._break_btn_label())
+            self._update_tray_labels()
+
+    @QtCore.Slot()
+    def _start_snooze(self):
+        """Start a break without cancelling an already-active one."""
+        if self._stopped or self.monitor.snooze_remaining() > 0:
+            return
+        self._on_snooze_clicked()
+
+    def _on_snooze_clicked(self):
+        """Start or cancel an auto-resuming break."""
+        if self.monitor.snooze_remaining() > 0:
+            self.monitor.cancel_snooze()
+            if self._paused:
+                self._paused = False
+                if self.pause_btn.isChecked():
+                    self._set_pause_btn_active(False)
+                self.pause_btn.setText("Pause monitoring")
+            self._last_eval_ts = None
+            self.snooze_btn.setText(self._break_btn_label())
+            self.feedback.setText("Break ended — monitoring resumed")
+            self._apply_visual_state(
+                hero_text="ON TASK",
+                why_text="Break ended — monitoring resumed",
+                title_state="On task",
+                badge_cls="fg-on",
+                tray_tip="Focus Guard — On task",
+                show_banner=False,
+                show_grace=False,
+            )
+        else:
+            dur_sec = self._selected_snooze_sec()
+            mins = max(1, int(round(dur_sec / 60)))
+            self.monitor.start_snooze(dur_sec)
+            if self._paused:
+                self._paused = False
+                if self.pause_btn.isChecked():
+                    self._set_pause_btn_active(False)
+                self.pause_btn.setText("Pause monitoring")
+            self._last_eval_ts = None
+            self.snooze_btn.setText("End Break")
+            self.feedback.setText(
+                f"Break started ({mins}m) — monitoring will auto-resume"
+            )
+            self._apply_visual_state(
+                hero_text=f"SNOOZED ({mins}m 00s)",
+                why_text=f"On a {mins}-minute break — auto-resumes automatically",
+                title_state="Snoozed",
+                badge_cls="fg-snoozed",
+                tray_tip=f"Focus Guard — Snoozed ({mins}m 00s)",
+                show_banner=False,
+                show_grace=False,
+            )
+
+    def _on_notify_toggled(self, checked):
+        self.notify_enabled = bool(checked)
+
+    def _on_sound_toggled(self, checked):
+        self.sound = bool(checked)
+
+    def _on_grace_changed(self, idx):
+        if idx < 0 or idx >= len(GRACE_CHOICES):
+            return
+        sec = float(GRACE_CHOICES[idx])
+        self.grace_sec = sec
+        self.monitor.set_grace(sec)
+        self.feedback.setText(f"Alert delay set to {int(sec)}s")
+
+    def _clear_history(self):
+        self.items.clear()
+        self._last_log_key = None
+        self.text.clear()
+
+    def _sync_goal_dirty_state(self):
+        dirty = self.task_entry.text().strip() != self._active_task_text.strip()
+        self._goal_dirty = dirty
+        if dirty:
+            self.apply_btn.setText("Set Goal *")
+            self.feedback.setText(
+                "Unapplied goal edit — press Enter or click Set Goal to apply"
+            )
+        else:
+            self.apply_btn.setText("Set Goal")
+            if self.feedback.text().startswith("Unapplied goal edit"):
+                self.feedback.setText("")
+
+    def _apply_preset(self, goal):
+        self.task_entry.setText(goal)
+        self._apply_task()
+
+    def _apply_task(self):
+        text = self.task_entry.text().strip()
+        try:
+            self.monitor.set_task(text)
+        except ValueError:
+            self.feedback.setText("Enter at least one keyword")
+            return
+        self._active_task_text = text
+        self._generation += 1
+        self._last_eval_ts = None
+        self._sync_goal_dirty_state()
+        self.feedback.setText(f"Task updated: {text}")
+        if self._paused:
+            self._apply_visual_state(
+                hero_text="PAUSED",
+                why_text="Monitoring paused by user",
+                title_state="Paused",
+                badge_cls="fg-paused",
+                tray_tip="Focus Guard — Paused",
+                show_banner=False,
+                show_grace=False,
+            )
+        elif self.monitor.snooze_remaining() > 0:
+            rem = self.monitor.snooze_remaining()
+            mins = max(1, int((rem + 59) // 60))
+            self._apply_visual_state(
+                hero_text="SNOOZED",
+                why_text=f"On break ({mins}m left)",
+                title_state="Snoozed",
+                badge_cls="fg-snoozed",
+                tray_tip=f"Focus Guard — Snoozed ({mins}m)",
+                show_banner=False,
+                show_grace=False,
+            )
+        else:
+            self._apply_visual_state(
+                hero_text="ON TASK",
+                why_text="Goal updated — drift detection reset",
+                title_state="On task",
+                badge_cls="fg-on",
+                tray_tip="Focus Guard — On task",
+                show_banner=False,
+                show_grace=False,
+            )
+
+    @QtCore.Slot(str)
+    def _on_trust_app(self, app_arg=""):
+        if self._stopped:
+            return
+        app_name = app_arg.strip() if isinstance(app_arg, str) and app_arg.strip() else self._current_app_name()
+        if not app_name:
+            self.feedback.setText("No active app to trust")
+            return
+        self.rules.remove_rule("flagged_apps", app_name)
+        self.rules.trust_app(app_name)
+        self.feedback.setText(f"Trusted app '{app_name}'")
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=True)
+
+    def _on_flag_app(self):
+        app_name = self._current_app_name()
+        if not app_name:
+            self.feedback.setText("No active app to flag")
+            return
+        self.rules.remove_rule("trusted_apps", app_name)
+        self.rules.flag_app(app_name)
+        self.feedback.setText(f"Flagged app '{app_name}' as distraction")
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=False)
+
+    # -- Dialogs ------------------------------------------------------
+    def _on_manage_rules(self):
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("Manage Rules")
+        dialog.setModal(True)
+        dialog.resize(480, 360)
+
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(8)
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        rules_container = QtWidgets.QWidget()
+        rules_layout = QtWidgets.QVBoxLayout(rules_container)
+        rules_layout.setSpacing(6)
+        scroll.setWidget(rules_container)
+        layout.addWidget(scroll, 1)
+
+        kind_labels = (
+            ("trusted_apps", "Trusted app"),
+            ("flagged_apps", "Flagged app"),
+            ("trusted_keywords", "Trusted keyword"),
+            ("flagged_keywords", "Flagged keyword"),
+        )
+
+        def rebuild():
+            while rules_layout.count():
+                item = rules_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+            all_rules = self.rules.list_rules()
+            has_any = False
+            for kind, prefix in kind_labels:
+                for val in all_rules.get(kind, ()):
+                    has_any = True
+                    row_widget = QtWidgets.QWidget()
+                    row = QtWidgets.QHBoxLayout(row_widget)
+                    row.setContentsMargins(0, 0, 0, 0)
+                    row.setSpacing(8)
+                    lbl = QtWidgets.QLabel(f"{prefix}: {val}")
+                    rm_btn = QtWidgets.QPushButton("Remove")
+                    rm_btn.clicked.connect(
+                        lambda _checked=False, k=kind, v=val: (
+                            self.rules.remove_rule(k, v),
+                            self.feedback.setText(f"Removed rule: {v}"),
+                            rebuild(),
+                            self._update_app_buttons(),
+                            self._reevaluate_last_sample(
+                                reset_to_on_task=k.startswith("flagged_")
+                            ),
+                        )
+                    )
+                    row.addWidget(lbl, 1)
+                    row.addWidget(rm_btn)
+                    rules_layout.addWidget(row_widget)
+            if not has_any:
+                rules_layout.addWidget(QtWidgets.QLabel("No custom rules saved yet."))
+            rules_layout.addStretch(1)
+
+        add_row = QtWidgets.QHBoxLayout()
+        add_row.setSpacing(6)
+        kind_combo = QtWidgets.QComboBox()
+        for _key, action_label in (
+            ("trusted_apps", "Trust app"),
+            ("flagged_apps", "Flag app"),
+            ("trusted_keywords", "Trust keyword"),
+            ("flagged_keywords", "Flag keyword"),
+        ):
+            kind_combo.addItem(action_label)
+        rule_entry = QtWidgets.QLineEdit()
+        rule_entry.setPlaceholderText("App name or keyword…")
+        add_btn = QtWidgets.QPushButton("Add rule")
+
+        def on_add_rule():
+            val = rule_entry.text().strip()
+            idx = kind_combo.currentIndex()
+            if not val or idx < 0 or idx >= len(kind_labels):
+                return
+            kind_key, _prefix = kind_labels[idx]
+            if kind_key == "trusted_apps":
+                self.rules.remove_rule("flagged_apps", val)
+                self.rules.trust_app(val)
+            elif kind_key == "flagged_apps":
+                self.rules.remove_rule("trusted_apps", val)
+                self.rules.flag_app(val)
+            elif kind_key == "trusted_keywords":
+                self.rules.remove_rule("flagged_keywords", val)
+                self.rules.trust_keyword(val)
+            elif kind_key == "flagged_keywords":
+                self.rules.remove_rule("trusted_keywords", val)
+                self.rules.flag_keyword(val)
+            rule_entry.clear()
+            self.feedback.setText(f"Added rule: {val}")
+            rebuild()
+            self._update_app_buttons()
+            self._reevaluate_last_sample(
+                reset_to_on_task=kind_key.startswith("trusted_")
+            )
+
+        add_btn.clicked.connect(on_add_rule)
+        rule_entry.returnPressed.connect(on_add_rule)
+        add_row.addWidget(kind_combo)
+        add_row.addWidget(rule_entry, 1)
+        add_row.addWidget(add_btn)
+        layout.addLayout(add_row)
+
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+
+        rebuild()
+        dialog.exec()
+
+    def _on_show_summary(self):
+        records = summary.read_log_records(log_file=self.monitor._log_file)
+        day_rep = summary.summarize(records, days=1)
+        week_rep = summary.summarize(records, days=7)
+
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("Focus Summary")
+        dialog.setModal(True)
+        dialog.resize(480, 340)
+
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(10)
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QtWidgets.QWidget()
+        content_layout = QtWidgets.QVBoxLayout(content)
+        content_layout.setSpacing(10)
+
+        mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        for text in (
+            summary.format_summary(day_rep),
+            summary.format_summary(week_rep),
+        ):
+            lbl = QtWidgets.QLabel(text)
+            lbl.setFont(mono)
+            lbl.setWordWrap(True)
+            lbl.setTextInteractionFlags(
+                QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            content_layout.addWidget(lbl)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+
+        dialog.exec()
+
+    # -- Background workers -------------------------------------------
+    def _sample_cb(self):
+        if self._stopped or self._paused or self._collecting:
+            return
+        self._collecting = True
+        try:
+            self._collect_q.put_nowait((self._generation,))
+        except queue.Full:
+            self._collecting = False
+
+    def _collector_loop(self):
+        while True:
+            item = self._collect_q.get()
+            if item is None or self._stopped:
+                break
+            (gen,) = item
+            try:
+                sample = signals.collect()
+            except Exception:
+                sample = None
+            if not self._stopped:
+                self._bridge.sample_ready.emit(gen, sample)
+
+    @QtCore.Slot(str)
+    def _on_alert_error(self, message):
+        if not self._stopped:
+            self.feedback.setText(message)
+
+    def _alert_loop(self):
+        while True:
+            item = self._alert_q.get()
+            if item is None or self._stopped:
+                break
+            if len(item) == 5:
+                msg, notify_enabled, sound_enabled, urgency, alert_app = item
+            elif len(item) == 4:
+                msg, notify_enabled, sound_enabled, urgency = item
+                alert_app = None
+            else:
+                msg, notify_enabled, sound_enabled = item
+                urgency = "normal"
+                alert_app = None
+            errors = []
+            for enabled, fn, err_msg in (
+                (
+                    notify_enabled,
+                    lambda: notify_actionable(
+                        "focus-guard",
+                        msg,
+                        on_trust=lambda app=alert_app: self._bridge.trust_requested.emit(
+                            app or ""
+                        ),
+                        on_snooze=lambda: self._bridge.snooze_requested.emit(),
+                        urgency=urgency,
+                    ),
+                    "Desktop notification unavailable",
+                ),
+                (sound_enabled, bell, "Alert sound unavailable"),
+            ):
+                if not enabled:
+                    continue
+                try:
+                    ok = fn()
+                except Exception:
+                    ok = False
+                if not ok:
+                    errors.append(err_msg)
+            if errors and not self._stopped:
+                self._bridge.alert_error.emit("; ".join(errors))
+
+    # -- Sampling & evaluation ----------------------------------------
+    def _reevaluate_last_sample(self, reset_to_on_task=False):
+        if self._paused or self.monitor.snooze_remaining() > 0:
+            return
+        if not self._last_sample or not signals.has_active_window(self._last_sample):
+            return
+        now_mono = time.monotonic()
+        outcome = self.monitor.reevaluate(
+            self._last_sample,
+            reset_to_on_task=reset_to_on_task,
+            now_mono=now_mono,
+        )
+        self._apply_evaluated_outcome(self._last_sample, outcome, now_mono=now_mono)
+
+    def _apply_evaluated_outcome(self, sample, outcome, now_mono=None):
+        if now_mono is None:
+            now_mono = time.monotonic()
+        res = outcome["eval"]
+        info = outcome["info"]
+        if self._last_eval_ts is not None:
+            dt = min(max(now_mono - self._last_eval_ts, 0.0), 5.0)
+            if info["on_task"]:
+                self._focused_sec += dt
+            else:
+                self._off_sec += dt
+        self._last_eval_ts = now_mono
+        if info["alert"]:
+            self._alert_count += 1
+        self._update_session_label()
+
+        if (self.notify_enabled or self.sound) and outcome["trigger_alert"]:
+            proc = sample.get("proc") or sample.get("cls") or "(unknown)"
+            if info.get("alert_count", 1) >= 2:
+                msg = "Still off-task (%dm) on %s — %s" % (
+                    max(1, int(info.get("off_task_sec", 0) // 60)),
+                    proc,
+                    res["reason"],
+                )
+            else:
+                msg = "Strayed from task '%s': %s" % (
+                    self.task_keywords,
+                    sample.get("title") or "(none)",
+                )
+            try:
+                self._alert_q.put_nowait(
+                    (
+                        msg,
+                        self.notify_enabled,
+                        self.sound,
+                        info.get("urgency", "normal"),
+                        sample.get("proc") or sample.get("cls") or "",
+                    )
+                )
+            except queue.Full:
+                pass
+        if outcome["state_changed"]:
+            print("[%s] state: %s" % (time.strftime("%H:%M:%S"), info["state"]))
+
+        phase = info.get(
+            "phase", "strayed" if info["state"] == "strayed" else "on_task"
+        )
+        off_sec = info.get("off_task_sec", 0.0)
+        grace_sec = info.get("grace_sec", self.grace_sec)
+
+        if phase == "strayed":
+            state_word = "DISTRACTED"
+            recovering = bool(info.get("on_task") or info.get("recovering"))
+            self._set_grace_bar_style("fg-strayed-bar")
+            self._apply_visual_state(
+                hero_text="DISTRACTED",
+                why_text=res["reason"],
+                title_state="Distracted",
+                badge_cls="fg-strayed",
+                tray_tip="Focus Guard — Distracted",
+                show_banner=True,
+                banner_text="ALERT: Strayed from '%s' — %s"
+                % (self.task_keywords, res["reason"]),
+                show_grace=recovering,
+                grace_frac=1.0,
+                grace_text="Back on task — confirming…" if recovering else "",
+            )
+        elif phase == "grace":
+            state_word = "OFF TASK"
+            frac = min(1.0, off_sec / grace_sec) if grace_sec > 0 else 1.0
+            self._set_grace_bar_style("fg-grace-bar")
+            self._apply_visual_state(
+                hero_text="OFF TASK",
+                why_text=res["reason"],
+                title_state=f"Off task ({int(off_sec)}s)",
+                badge_cls="fg-grace",
+                tray_tip=f"Focus Guard — Off task ({int(off_sec)}s)",
+                show_banner=False,
+                show_grace=True,
+                grace_frac=frac,
+                grace_text=f"Grace countdown: {int(off_sec)}s / {int(round(grace_sec))}s",
+            )
+        else:
+            state_word = "ON TASK"
+            self._apply_visual_state(
+                hero_text="ON TASK",
+                why_text=res["reason"],
+                title_state="On task",
+                badge_cls="fg-on",
+                tray_tip="Focus Guard — On task",
+                show_banner=False,
+                show_grace=False,
+            )
+
+        title = (sample.get("title") or "").strip() or "(none)"
+        proc = (
+            (sample.get("proc") or "").strip()
+            or (sample.get("cls") or "").strip()
+            or "-"
+        )
+        self.window_label.setText(f"Window: {title} ({proc})")
+        self._update_app_buttons()
+
+        log_key = (state_word, proc, res["reason"])
+        if log_key != self._last_log_key:
+            self._last_log_key = log_key
+            item = "[%s] %s — %s: %s" % (
+                time.strftime("%H:%M:%S"),
+                state_word,
+                proc,
+                res["reason"],
+            )
+            self.items.append(item)
+            self._append_item(item)
+
+    @QtCore.Slot(int, object)
+    def _on_sample(self, gen, sample):
+        self._collecting = False
+        if self._stopped or self._paused or gen != self._generation:
+            return
+        now_mono = time.monotonic()
+        outcome = self.monitor.step(sample, now_mono=now_mono)
+        kind = outcome["kind"]
+        if kind == "self_window":
+            return
+        if outcome.get("snooze_resumed"):
+            self.snooze_btn.setText(self._break_btn_label())
+            self.feedback.setText("Break ended — monitoring resumed")
+            if self.notify_enabled:
+                try:
+                    self._alert_q.put_nowait(
+                        (
+                            "Break ended — Focus Guard resumed",
+                            True,
+                            False,
+                            "low",
+                        )
+                    )
+                except queue.Full:
+                    pass
+        if kind == "snoozed":
+            remaining = max(0, int(round(outcome.get("remaining_sec", 0.0))))
+            mins, secs = divmod(remaining, 60)
+            hero = f"SNOOZED ({mins}m {secs:02d}s)"
+            break_mins = max(1, int(round(self._selected_snooze_sec() / 60)))
+            self._last_eval_ts = None
+            self._apply_visual_state(
+                hero_text=hero,
+                why_text=(
+                    f"On a {break_mins}-minute break — monitoring auto-resumes"
+                    " when timer ends"
+                ),
+                title_state="Snoozed",
+                badge_cls="fg-snoozed",
+                tray_tip=f"Focus Guard — {hero}",
+                show_banner=False,
+                show_grace=False,
+            )
+            return
+        if kind == "no_window":
+            self._last_sample = None
+            self._last_eval_ts = None
+            self.window_label.setText("Window: (none)")
+            self._update_app_buttons()
+            self._apply_visual_state(
+                hero_text="NO ACTIVE WINDOW",
+                why_text="No active window detected",
+                title_state="No active window",
+                badge_cls="fg-paused",
+                tray_tip="Focus Guard — No active window",
+                show_banner=False,
+                show_grace=False,
+            )
+            return
+        if kind == "idle":
+            self._last_eval_ts = None
+            self._apply_visual_state(
+                hero_text="IDLE — PAUSED",
+                why_text="No user input for over 30s",
+                title_state="Idle",
+                badge_cls="fg-paused",
+                tray_tip="Focus Guard — Idle",
+                show_banner=False,
+                show_grace=False,
+            )
+            return
+        if kind == "evaluated":
+            self._last_sample = sample
+            self._apply_evaluated_outcome(sample, outcome, now_mono=now_mono)
+
+    def _append_item(self, item):
+        self.text.appendPlainText(item)
+        doc = self.text.document()
+        while doc.blockCount() > MAX_ITEMS + 1:
+            cursor = QtGui.QTextCursor(doc.begin())
+            cursor.select(QtGui.QTextCursor.SelectionType.BlockUnderCursor)
+            cursor.removeSelectedText()
+            cursor.deleteChar()
+
+
+def main(argv=None):
+    """CLI entry point for the Focus Guard Windows PySide6 GUI."""
+    p = argparse.ArgumentParser(
+        prog="focus-guard-gui",
+        description="Launch the Focus Guard desktop task-drift monitor.",
+    )
+    p.add_argument(
+        "--task",
+        default=DEFAULT_TASK,
+        help=f"Initial task description or keywords to monitor (default: '{DEFAULT_TASK}')",
+    )
+    p.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Sampling interval in seconds (> 0, default: 1.0)",
+    )
+    p.add_argument(
+        "--grace",
+        type=float,
+        default=30.0,
+        help="Seconds off-task before alerting (default: 30.0)",
+    )
+    p.add_argument(
+        "--sound",
+        action="store_true",
+        help="Play the system bell when an alert fires",
+    )
+    p.add_argument(
+        "--no-notify",
+        action="store_true",
+        help="Disable desktop notifications when an alert fires",
+    )
+    args = p.parse_args(argv)
+    if not math.isfinite(args.interval) or args.interval <= 0:
+        print(
+            "focus-guard-gui: --interval must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 1
+    if not Task(args.task).tokens:
+        print(
+            "focus-guard-gui: --task must contain at least one keyword",
+            file=sys.stderr,
+        )
+        return 1
+    lock_fd = state.acquire_lock()
+    if lock_fd is None:
+        print(
+            "focus-guard-gui: another instance is already running",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        qt_app = QtWidgets.QApplication.instance()
+        if qt_app is None:
+            qt_app = QtWidgets.QApplication(sys.argv[:1])
+        qt_app.setApplicationName("Focus Guard")
+        qt_app.setApplicationDisplayName("Focus Guard")
+        tray_available = QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()
+        if tray_available:
+            qt_app.setQuitOnLastWindowClosed(False)
+        win_app = WinApp(
+            args.task,
+            args.interval,
+            sound=args.sound,
+            notify_enabled=not args.no_notify,
+            grace_sec=args.grace,
+            tray_available=tray_available,
+        )
+        qt_app.aboutToQuit.connect(win_app.shutdown)
+        return int(qt_app.exec())
+    finally:
+        state.release_lock(lock_fd)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
