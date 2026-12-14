@@ -10,7 +10,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/omar-m-h18/focus-guard/actions/workflows/ci.yml"><img src="https://github.com/omar-m-h18/focus-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/omar-m-h18/focus-guard/releases"><img src="https://img.shields.io/github/v/release/omar-m-h18/focus-guard" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+" />
