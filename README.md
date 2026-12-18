@@ -138,7 +138,7 @@ flowchart LR
 ## Desktop GUI
 
 ```bash
-focus-guard-gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]
+focus-guard-gui [--task "..."] [--interval 1] [--grace 30] [--no-sound] [--no-notify]
 ```
 
 The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyboard shortcuts are shared across both.
@@ -150,7 +150,8 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
 - **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions.
 - **Updates button**: Opens the GitHub Releases page in your browser so you can download the latest installer or `.deb`.
-- **Actionable notifications & tray**: On Linux, `Notify 0.7` alerts include **Trust this app** and **Snooze** buttons; on Windows, native toast notifications (`windows-toasts`) are used. The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
+- **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
+- **Actionable notifications & tray**: The OS notification is a fallback when the nudge card is disabled or unavailable. Linux `Notify 0.7` and Windows (`windows-toasts`) alerts use clear drift copy, **Trust this app** / **Snooze** actions reflecting your selected break duration, and critical urgency escalation on Windows. The alert sound is on by default in the desktop GUI (`--no-sound` mutes it). The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
 
 ### Keyboard Shortcuts
 
@@ -199,9 +200,12 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | `focus_guard/state.py` | Atomic `state.json`, lock, rotating `log.jsonl` |
 | `focus_guard/summary.py` | Log reader and time-weighted focus analytics |
 | `focus_guard/notifier.py` | Linux `Notify 0.7` / `notify-send` + `paplay` / `pw-play` / `canberra-gtk-play` |
+| `focus_guard/nudge.py` | UI-agnostic drift nudge copy (card + toast), app/site labels, and episode state |
+| `focus_guard/nudge_gtk.py` | GTK3 always-on-top drift nudge card (Linux) |
+| `focus_guard/nudge_qt.py` | Qt6/PySide6 always-on-top drift nudge card (Windows) |
 | `focus_guard/cli.py` | CLI (`start`, `status`, `log`, `summary`, `rules`) |
-| `focus_guard/gui.py` | GTK3 desktop window (Linux), Compact HUD, dialogs, and system tray; dispatches to `gui_win` on Windows |
-| `focus_guard/gui_win.py` | PySide6 (Qt6) desktop window (Windows), tray, and toast integration |
+| `focus_guard/gui.py` | GTK3 desktop window (Linux), Compact HUD, dialogs, nudge card, and system tray; dispatches to `gui_win` on Windows |
+| `focus_guard/gui_win.py` | PySide6 (Qt6) desktop window (Windows), tray, nudge card, and toast integration |
 | `packaging/build-deb.sh` | Builds `dist/focus-guard_<ver>_all.deb` |
 | `packaging/arch/PKGBUILD` | Arch / CachyOS package definition |
 | `packaging/win/` | PyInstaller spec (`focus-guard-gui.exe` + `focus-guard.exe`) and Inno Setup per-user installer |

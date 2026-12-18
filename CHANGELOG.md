@@ -5,11 +5,15 @@ All notable changes to **Focus Guard** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Drift nudge card** on Linux (GTK3) and Windows (Qt6): an always-on-top, non-focus-stealing card appears on confirmed drift with the off-task duration, app/site label, reason, goal, and **Back to task / Trust this app / Take a Xm break** actions. It hides on recovery, pause, break, idle, self-focus, and shutdown, and re-shows on repeat alerts with a **Show nudge card** Settings toggle. Shared copy and episode state live in `focus_guard/nudge.py` (`nudge_gtk.py` / `nudge_qt.py`).
+- **Upgraded alert notifications**: focus-guard notifications now use drift-specific titles/bodies (`Focus Guard — You've drifted` / `Still off task`), app/site labels instead of raw window titles, and a Snooze action reflecting the selected break duration. Windows toasts map critical urgency to the `Important` scenario instead of discarding it.
 - **Updates button** in both the GTK3 and PySide6 GUIs opens the GitHub Releases page in the default browser (no network code in Focus Guard).
 - Plain-language install instructions and an **Updating Focus Guard** section in README and release notes.
 - AUR packaging metadata (`.SRCINFO` and release tarball checksum) and WinGet manifests for `v0.2.0`.
 
 ### Changed
+- Desktop GUI sound alerts default to on (`--no-sound` mutes them); CLI `start` defaults remain notify/sound off. The OS notification is now the fallback when the nudge card is disabled or cannot be shown.
+- Linux `Notify 0.7` drift notifications use the `focus-guard` app icon instead of the generic `appointment-soon` icon.
 - Windows upgrades now close Focus Guard cleanly through Restart Manager (registers for application restart, handles session-end close requests, and exits the event loop instead of hiding to tray).
 - Inno Setup installer explicitly enables `CloseApplications` and `RestartApplications`.
 - CI runs only the Linux test job; Windows release packaging remains on `windows-latest`.

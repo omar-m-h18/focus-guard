@@ -35,6 +35,8 @@ from . import signals, state, summary  # noqa: E402
 from .matcher import Task  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
+from .nudge import NudgeEpisode, build_nudge_copy  # noqa: E402
+from .nudge_gtk import NudgeWindow  # noqa: E402
 from .session import RELEASES_URL  # noqa: E402
 
 MAX_ITEMS = 50
@@ -108,6 +110,19 @@ progressbar.fg-strayed-bar progress {
     border-radius: 6px;
     font-weight: 600;
 }
+.fg-nudge-window {
+    background-color: @theme_base_color;
+    border: 2px solid #cf222e;
+    border-radius: 10px;
+}
+.fg-nudge-header {
+    font-size: 1.25em;
+    font-weight: bold;
+}
+.fg-nudge-app {
+    font-size: 1.08em;
+    font-weight: 600;
+}
 """
 
 
@@ -153,6 +168,7 @@ class App:
         rules_path=None,
         state_file=None,
         log_file=None,
+        nudge_enabled=True,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
         if rules_path is not None:
@@ -175,6 +191,9 @@ class App:
         )
         self.sound = bool(sound)
         self.notify_enabled = bool(notify_enabled)
+        self.nudge_enabled = bool(nudge_enabled)
+        self._nudge = None
+        self._nudge_episode = NudgeEpisode()
         self._paused = False
         self._updating_pause_btn = False
         self._active_task_text = self.task_keywords
@@ -462,6 +481,17 @@ class App:
         )
         self.notify_chk.connect("toggled", self._on_notify_toggled)
 
+        self.nudge_chk = Gtk.CheckButton(label="Show nudge card")
+        self.nudge_chk.set_active(self.nudge_enabled)
+        self.nudge_chk.set_tooltip_text(
+            "Show an always-on-top Focus Guard card when straying from task"
+        )
+        _set_accessible(
+            self.nudge_chk,
+            description="Enable or disable the on-screen drift nudge card",
+        )
+        self.nudge_chk.connect("toggled", self._on_nudge_toggled)
+
         self.sound_chk = Gtk.CheckButton.new_with_mnemonic("S_ound")
         self.sound_chk.set_active(self.sound)
         self.sound_chk.set_tooltip_text(
@@ -506,6 +536,7 @@ class App:
         settings_pop.set_border_width(10)
         pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         pop_box.pack_start(self.notify_chk, False, False, 0)
+        pop_box.pack_start(self.nudge_chk, False, False, 0)
         pop_box.pack_start(self.sound_chk, False, False, 0)
         delay_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         delay_row.pack_start(grace_lbl, False, False, 0)
@@ -914,6 +945,12 @@ class App:
         if self._stopped:
             return True
         self._stopped = True
+        if self._nudge is not None:
+            try:
+                self._nudge.destroy()
+            except Exception:
+                pass
+            self._nudge = None
         timeout_id = getattr(self, "_sample_timeout_id", None)
         if timeout_id is not None:
             self._sample_timeout_id = None
@@ -1058,6 +1095,44 @@ class App:
         self.alert_banner.set_label("")
         self.alert_banner.hide()
 
+    def _present_nudge(self, copy):
+        if not self.nudge_enabled or self._stopped:
+            return False
+        try:
+            if self._nudge is None:
+                self._nudge = NudgeWindow(
+                    Gtk,
+                    Gdk,
+                    on_back=self._dismiss_nudge,
+                    on_trust=self._trust_from_nudge,
+                    on_break=self._break_from_nudge,
+                )
+            return bool(self._nudge.show_copy(copy))
+        except Exception:
+            return False
+
+    def _hide_nudge(self, reset=False):
+        if self._nudge is not None:
+            try:
+                self._nudge.hide()
+            except Exception:
+                pass
+        if reset and hasattr(self, "_nudge_episode"):
+            self._nudge_episode.clear()
+
+    def _dismiss_nudge(self, *_args):
+        self._nudge_episode.on_dismiss()
+        self._hide_nudge()
+        return False
+
+    def _trust_from_nudge(self, *_args):
+        return self._on_trust_app()
+
+    def _break_from_nudge(self, *_args):
+        self._start_snooze()
+        self._hide_nudge()
+        return False
+
     def _apply_visual_state(
         self,
         hero_text,
@@ -1099,6 +1174,8 @@ class App:
             self.grace_bar.hide()
         self._update_tray(tray_tip, icon_name=tray_icon)
         self._update_tray_labels()
+        if badge_cls != "fg-strayed":
+            self._hide_nudge(reset=True)
 
     def _current_app_name(self):
         if not self._last_sample:
@@ -1243,6 +1320,11 @@ class App:
 
     def _on_notify_toggled(self, btn):
         self.notify_enabled = bool(btn.get_active())
+
+    def _on_nudge_toggled(self, btn):
+        self.nudge_enabled = bool(btn.get_active())
+        if not self.nudge_enabled:
+            self._hide_nudge(reset=True)
 
     def _on_sound_toggled(self, btn):
         self.sound = bool(btn.get_active())
@@ -1573,27 +1655,47 @@ class App:
             item = self._alert_q.get()
             if item is None or self._stopped:
                 break
-            if len(item) == 5:
+            if len(item) == 7:
+                (
+                    title,
+                    msg,
+                    notify_enabled,
+                    sound_enabled,
+                    urgency,
+                    alert_app,
+                    snooze_label,
+                ) = item
+            elif len(item) == 6:
+                title, msg, notify_enabled, sound_enabled, urgency, alert_app = item
+                snooze_label = "Snooze 5m"
+            elif len(item) == 5:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled, urgency, alert_app = item
+                snooze_label = "Snooze 5m"
             elif len(item) == 4:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled, urgency = item
                 alert_app = None
+                snooze_label = "Snooze 5m"
             else:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled = item
                 urgency = "normal"
                 alert_app = None
+                snooze_label = "Snooze 5m"
             errors = []
             for enabled, fn, err_msg in (
                 (
                     notify_enabled,
                     lambda: notify_actionable(
-                        "focus-guard",
+                        title,
                         msg,
                         on_trust=lambda app=alert_app: GLib.idle_add(
                             self._on_trust_app, app
                         ),
                         on_snooze=lambda: GLib.idle_add(self._start_snooze),
                         urgency=urgency,
+                        snooze_label=snooze_label,
                     ),
                     "Desktop notification unavailable",
                 ),
@@ -1611,6 +1713,16 @@ class App:
                 GLib.idle_add(self._on_alert_error, "; ".join(errors))
 
     # -- sampling -----------------------------------------------------
+    def _build_nudge_copy(self, sample, res, off_sec, alert_count):
+        return build_nudge_copy(
+            sample,
+            self.task_keywords,
+            res.get("reason", ""),
+            off_sec,
+            alert_count=alert_count,
+            break_seconds=self._selected_snooze_sec(),
+        )
+
     def _reevaluate_last_sample(self, reset_to_on_task=False):
         if self._paused or self.monitor.snooze_remaining() > 0:
             return
@@ -1640,31 +1752,6 @@ class App:
             self._alert_count += 1
         self._update_session_label()
 
-        if (self.notify_enabled or self.sound) and outcome["trigger_alert"]:
-            proc = sample.get("proc") or sample.get("cls") or "(unknown)"
-            if info.get("alert_count", 1) >= 2:
-                msg = "Still off-task (%dm) on %s — %s" % (
-                    max(1, int(info.get("off_task_sec", 0) // 60)),
-                    proc,
-                    res["reason"],
-                )
-            else:
-                msg = "Strayed from task '%s': %s" % (
-                    self.task_keywords,
-                    sample.get("title") or "(none)",
-                )
-            try:
-                self._alert_q.put_nowait(
-                    (
-                        msg,
-                        self.notify_enabled,
-                        self.sound,
-                        info.get("urgency", "normal"),
-                        sample.get("proc") or sample.get("cls") or "",
-                    )
-                )
-            except queue.Full:
-                pass
         if outcome["state_changed"]:
             print("[%s] state: %s" % (time.strftime("%H:%M:%S"), info["state"]))
 
@@ -1673,10 +1760,59 @@ class App:
         )
         off_sec = info.get("off_task_sec", 0.0)
         grace_sec = info.get("grace_sec", self.grace_sec)
+        trigger_alert = bool(outcome.get("trigger_alert"))
+        alert_count = info.get("alert_count", 1)
+        recovering = bool(info.get("on_task") or info.get("recovering"))
+        copy = None
+        nudge_shown = False
+
+        if phase == "strayed":
+            if recovering:
+                self._hide_nudge()
+                self._nudge_episode.on_on_task()
+            else:
+                if trigger_alert:
+                    self._nudge_episode.on_alert()
+                else:
+                    self._nudge_episode.on_strayed()
+                if self.nudge_enabled and self._nudge_episode.visible:
+                    copy = self._build_nudge_copy(
+                        sample, res, off_sec, alert_count
+                    )
+                    nudge_shown = self._present_nudge(copy)
+                    if not nudge_shown:
+                        self._hide_nudge()
+                else:
+                    self._hide_nudge()
+        else:
+            self._hide_nudge()
+            if phase == "on_task":
+                self._nudge_episode.on_on_task()
+            else:
+                self._nudge_episode.clear()
+
+        if trigger_alert:
+            if copy is None:
+                copy = self._build_nudge_copy(sample, res, off_sec, alert_count)
+            toast_needed = bool(self.notify_enabled and not nudge_shown)
+            if toast_needed or self.sound:
+                try:
+                    self._alert_q.put_nowait(
+                        (
+                            copy.toast_title,
+                            copy.toast_body,
+                            toast_needed,
+                            self.sound,
+                            info.get("urgency", "normal"),
+                            sample.get("proc") or sample.get("cls") or "",
+                            copy.toast_snooze_label,
+                        )
+                    )
+                except queue.Full:
+                    pass
 
         if phase == "strayed":
             state_word = "DISTRACTED"
-            recovering = bool(info.get("on_task") or info.get("recovering"))
             self._set_grace_bar_style("fg-strayed-bar")
             self._apply_visual_state(
                 hero_text="DISTRACTED",
@@ -1751,6 +1887,7 @@ class App:
         outcome = self.monitor.step(sample, now_mono=now_mono)
         kind = outcome["kind"]
         if kind == "self_window":
+            self._hide_nudge()
             return False
         if outcome.get("snooze_resumed"):
             self.snooze_btn.set_label(self._break_btn_label())
@@ -1881,8 +2018,9 @@ def main(argv=None):
     )
     p.add_argument(
         "--sound",
-        action="store_true",
-        help="Play the system bell via paplay when an alert fires",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Play the system bell via paplay when an alert fires (default: on; use --no-sound to mute)",
     )
     p.add_argument(
         "--no-notify",

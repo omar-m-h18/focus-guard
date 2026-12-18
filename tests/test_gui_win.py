@@ -57,6 +57,7 @@ class TestWinApp(unittest.TestCase):
         notify_enabled=True,
         grace_sec=30.0,
         tray_available=False,
+        nudge_enabled=True,
     ):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
@@ -91,6 +92,7 @@ class TestWinApp(unittest.TestCase):
             state_file=state_file,
             log_file=log_file,
             tray_available=tray_available,
+            nudge_enabled=nudge_enabled,
         )
 
         def _cleanup():
@@ -356,6 +358,7 @@ class TestWinApp(unittest.TestCase):
             task_keywords="python coding",
             notify_enabled=True,
             grace_sec=0.0,
+            nudge_enabled=False,
         )
         app.rules.flag_app("youtube.exe")
 
@@ -363,13 +366,19 @@ class TestWinApp(unittest.TestCase):
         captured = {}
 
         def fake_notify_actionable(
-            title, message, on_trust=None, on_snooze=None, urgency="normal"
+            title,
+            message,
+            on_trust=None,
+            on_snooze=None,
+            urgency="normal",
+            snooze_label="Snooze 5m",
         ):
             captured["title"] = title
             captured["message"] = message
             captured["on_trust"] = on_trust
             captured["on_snooze"] = on_snooze
             captured["urgency"] = urgency
+            captured["snooze_label"] = snooze_label
             shown.set()
             return True
 
@@ -429,6 +438,131 @@ class TestWinApp(unittest.TestCase):
                 lambda: "Desktop notification unavailable" in app.feedback.text(),
             )
         )
+
+    def test_nudge_card_shows_dismisses_and_falls_back_to_toast(self):
+        app, _ = self._make_app(
+            task_keywords="python coding",
+            notify_enabled=True,
+            sound=False,
+            grace_sec=0.0,
+            nudge_enabled=True,
+        )
+        sample = {
+            "win_id": "0x999",
+            "title": "YouTube",
+            "cls": "Chrome_WidgetWin_1",
+            "pid": 88,
+            "proc": "chrome.exe",
+            "cwd": None,
+            "url": "https://www.youtube.com/watch?v=1",
+            "idle_ms": 0,
+        }
+        app._on_sample(app._generation, sample)
+        self.qt_app.processEvents()
+        nudge = app._nudge
+        self.assertIsNotNone(nudge)
+        self.assertTrue(nudge.isVisible())
+        self.assertIn("Off task for", nudge._header.text())
+        self.assertIn("youtube.com in chrome", nudge._app.text())
+        self.assertEqual(nudge._break_btn.text(), "Take a 5m break")
+        self.assertTrue(app._alert_q.empty())
+
+        # Back to task dismisses the card and hides it.
+        nudge._back_btn.click()
+        self.qt_app.processEvents()
+        self.assertFalse(nudge.isVisible())
+
+        # Next sample stays hidden after dismissal.
+        app._on_sample(app._generation, sample)
+        self.qt_app.processEvents()
+        self.assertFalse(nudge.isVisible())
+
+        # Changing break duration updates the card button label.
+        app.snooze_combo.setCurrentIndex(2)
+        app._nudge_episode.on_strayed()
+        app._nudge_episode.dismissed = False
+        app._apply_visual_state(
+            hero_text="DISTRACTED",
+            why_text="Distraction detected: youtube",
+            title_state="Distracted",
+            badge_cls="fg-strayed",
+            tray_tip="Focus Guard — Distracted",
+            show_banner=True,
+            banner_text="ALERT",
+        )
+        app._on_sample(app._generation, sample)
+        self.qt_app.processEvents()
+        self.assertTrue(nudge.isVisible())
+        self.assertEqual(nudge._break_btn.text(), "Take a 15m break")
+
+        # Break button starts snooze and hides the card.
+        nudge._break_btn.click()
+        self.qt_app.processEvents()
+        self.assertGreater(app.monitor.snooze_remaining(), 0.0)
+        self.assertFalse(nudge.isVisible())
+
+        # With the nudge card disabled the toast fallback is queued with
+        # the upgraded copy and selected snooze duration.
+        app.monitor.cancel_snooze()
+        app._nudge_episode.clear()
+        app.nudge_enabled = False
+        app._apply_evaluated_outcome(
+            sample,
+            {
+                "eval": {
+                    "on_task": False,
+                    "reason": "Distraction detected: youtube",
+                },
+                "info": {
+                    "on_task": False,
+                    "state": "strayed",
+                    "phase": "strayed",
+                    "off_task_sec": 65.0,
+                    "grace_sec": 30.0,
+                    "alert": True,
+                    "alert_count": 1,
+                    "urgency": "normal",
+                },
+                "trigger_alert": True,
+                "state_changed": False,
+            },
+            now_mono=100.0,
+        )
+        item = app._alert_q.get_nowait()
+        self.assertEqual(item[0], "Focus Guard — You've drifted")
+        self.assertIn("youtube.com in chrome", item[1])
+        self.assertIn("off for 1m 5s", item[1])
+        self.assertTrue(item[2])
+        self.assertEqual(item[6], "Snooze 15m")
+
+        # Failed nudge presentation also falls back to the toast.
+        app.nudge_enabled = True
+        app._present_nudge = lambda _copy: False
+        app._nudge_episode.on_alert()
+        app._apply_evaluated_outcome(
+            sample,
+            {
+                "eval": {
+                    "on_task": False,
+                    "reason": "Distraction detected: youtube",
+                },
+                "info": {
+                    "on_task": False,
+                    "state": "strayed",
+                    "phase": "strayed",
+                    "off_task_sec": 65.0,
+                    "grace_sec": 30.0,
+                    "alert": True,
+                    "alert_count": 1,
+                    "urgency": "normal",
+                },
+                "trigger_alert": True,
+                "state_changed": False,
+            },
+            now_mono=101.0,
+        )
+        item = app._alert_q.get_nowait()
+        self.assertTrue(item[2])
 
 
 if __name__ == "__main__":

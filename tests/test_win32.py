@@ -264,6 +264,60 @@ class TestNotificationsAndBell(unittest.TestCase):
         trusted.assert_called_once_with()
         snoozed.assert_called_once_with()
 
+    def test_notify_actionable_uses_important_scenario_and_custom_snooze_label(self):
+        shown_toasts = []
+
+        class FakeToastButton:
+            def __init__(self, content, arguments=None):
+                self.content = content
+                self.arguments = arguments
+
+        class FakeToast:
+            def __init__(self, scenario=None):
+                self.scenario = scenario
+                self.text_fields = []
+                self.actions = []
+
+            def AddAction(self, button):
+                self.actions.append(button)
+
+        class FakeToaster:
+            def __init__(self, app_id):
+                self.app_id = app_id
+
+            def show_toast(self, toast):
+                shown_toasts.append(toast)
+
+        fake_mod = types.SimpleNamespace(
+            InteractableWindowsToaster=FakeToaster,
+            Toast=FakeToast,
+            ToastButton=FakeToastButton,
+            ToastScenario=types.SimpleNamespace(Important="important"),
+        )
+        with mock.patch.dict(sys.modules, {"windows_toasts": fake_mod}):
+            ok = win32.notify_actionable(
+                "Focus Guard — Still off task",
+                "Still off task",
+                on_snooze=lambda: None,
+                urgency="critical",
+                snooze_label="Snooze 15m",
+            )
+            ok_normal = win32.notify_actionable(
+                "Focus Guard — You've drifted",
+                "Off task",
+                on_snooze=lambda: None,
+                urgency="normal",
+                snooze_label="Snooze 2m",
+            )
+
+        self.assertTrue(ok)
+        self.assertTrue(ok_normal)
+        critical_toast, normal_toast = shown_toasts
+        self.assertEqual(critical_toast.scenario, "important")
+        self.assertIsNone(normal_toast.scenario)
+        self.assertEqual(critical_toast.actions[0].content, "Snooze 15m")
+        self.assertEqual(normal_toast.actions[0].content, "Snooze 2m")
+
 
 class TestRestartRegistration(unittest.TestCase):
     def test_register_restart_success_and_failure(self):

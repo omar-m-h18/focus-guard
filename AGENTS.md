@@ -33,7 +33,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 ./focus-guard summary [--days N | --week] [--json]
 ./focus-guard rules {list,trust,flag,remove}
 ./launch.sh
-python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] [--no-notify]
+python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-sound] [--no-notify]
 ```
 
 ## Module Map
@@ -44,16 +44,20 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] 
 - `focus_guard/detector.py` — `Detector(grace_sec, recover_samples)` state machine (`on_task` → `grace` → `strayed`; escalates `urgency` from `"normal"` to `"critical"` on `alert_count >= 2`).
 - `focus_guard/state.py` — atomic `state.json` writes, `fcntl.flock` single-instance lock (`focus-guard.lock`), `log.jsonl` append + 1 MiB rotation.
 - `focus_guard/monitor.py` — shared `Monitor` loop orchestrating `signals` → `matcher` → `detector` → `state` + `notifier` for CLI and GUI.
-- `focus_guard/notifier.py` — `notify()` (`Notify 0.7` with `Trust this app` / `Snooze 5m` actions, falling back to `notify-send`) and `bell()` (`paplay` / `pw-play` / `canberra-gtk-play`).
+- `focus_guard/notifier.py` — `notify()` (`Notify 0.7` with `Trust this app` / `Snooze <duration>` actions and `snooze_label`, falling back to `notify-send`) and `bell()` (`paplay` / `pw-play` / `canberra-gtk-play`).
+- `focus_guard/nudge.py` — pure drift-nudge copy builder (`build_nudge_copy`: card + fallback toast text, app/site label, duration formatting) and `NudgeEpisode` show/dismiss/repeat state.
+- `focus_guard/nudge_gtk.py` — `NudgeWindow` GTK3 always-on-top card (receives `Gtk`/`Gdk` modules, no top-level `gi` import).
+- `focus_guard/nudge_qt.py` — `NudgeWindow` PySide6/Qt6 always-on-top card (imported only from `gui_win`).
 - `focus_guard/summary.py` — aggregates `log.jsonl` (+ `log.jsonl.1`) into focus rate, time breakdown, longest streak, alert count, and top distractions.
 - `focus_guard/cli.py` — `main(argv=None)` argparse CLI (`start`, `status`, `log`, `summary`, `rules`).
-- `focus_guard/gui.py` — `App` GTK3 window (Hero status card, goal presets, rule buttons, `Break 5m` snooze, `Daily summary…`, `Manage rules…`, `Updates`, collapsible activity log, optional tray). Dispatches `main()` to `gui_win` on Windows.
-- `focus_guard/gui_win.py` — `WinApp` PySide6 (Qt6) window mirroring the GTK3 UX with `QSystemTrayIcon`, toast notifications, `Updates`, and Qt signal bridges. Handles `commitDataRequest` for clean installer/session shutdown; `win32.register_restart()` registers for Restart Manager restart.
+- `focus_guard/gui.py` — `App` GTK3 window (Hero status card, goal presets, rule buttons, `Break 5m` snooze, `Daily summary…`, `Manage rules…`, `Updates`, collapsible activity log, optional tray, drift nudge card + toast fallback). Dispatches `main()` to `gui_win` on Windows.
+- `focus_guard/gui_win.py` — `WinApp` PySide6 (Qt6) window mirroring the GTK3 UX with `QSystemTrayIcon`, nudge card, toast notifications, `Updates`, and Qt signal bridges. Handles `commitDataRequest` for clean installer/session shutdown; `win32.register_restart()` registers for Restart Manager restart.
 - `packaging/win/` — PyInstaller spec (`focus-guard-gui.exe` + `focus-guard.exe`) and Inno Setup per-user installer (`CloseApplications=yes`, `RestartApplications=yes`).
 
 ## Testing & Gotchas
 
-- **Headless GTK testing**: patch `gui.Gtk` / `gui.GLib` attributes with `unittest.mock.patch.object` (see `tests/test_gui.py`); **never mutate `sys.modules`** to mock `gi`.
+- **Headless GTK testing**: patch `gui.Gtk` / `gui.GLib` attributes with `unittest.mock.patch.object` (see `tests/test_gui.py`); **never mutate `sys.modules`** to mock `gi`. The test mixin also patches `gui.NudgeWindow` with `_FakeNudgeWindow` so card assertions never touch real GTK.
+- **Drift nudge card**: The nudge card is the primary visible drift alert; the OS notification is the fallback when the card is disabled (`Show nudge card` setting) or presentation fails. Card shows on `trigger_alert`, updates live while strayed, hides on recovery/pause/break/idle/self-focus, and re-shows on repeat alerts; "Back to task" dismisses until the next repeat alert. GTK and Qt use the shared copy/state in `nudge.py`; `nudge_gtk.py` must stay free of top-level `gi` imports. GUI entry points default sound on (`--no-sound` mutes); CLI defaults remain off.
 - **Headless Qt testing**: run with `QT_QPA_PLATFORM=offscreen` (PySide6 not installed in standard Linux CI; `test_gui_win` skips cleanly when PySide6 is absent). Patch `QtWidgets.QDialog.exec` with `new=fake_exec` (a plain function receives `self`), not `autospec=True, side_effect=...` — the latter calls the side effect with no arguments under PySide6.
 - **Built-in distraction precedence**: `DISTRACTION_KEYWORDS` (e.g. `youtube`) outrank `trusted_apps`, so trusting a browser keeps distracting sites flagged; only flagged user rules outrank built-ins.
 - **CI scope**: `.github/workflows/ci.yml` runs the Linux test job only; the Windows release packaging still runs on `windows-latest` when a `v*` tag is pushed. PySide6 GUI tests skip cleanly on Linux without PySide6.

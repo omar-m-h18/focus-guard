@@ -255,21 +255,41 @@ def notify(title, message, urgency="normal"):
     return notify_actionable(title, message, urgency=urgency)
 
 
-def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="normal"):
+def notify_actionable(
+    title,
+    message,
+    on_trust=None,
+    on_snooze=None,
+    urgency="normal",
+    snooze_label="Snooze 5m",
+):
     """Send a Windows toast notification with optional Trust/Snooze buttons."""
-    del urgency  # windows_toasts does not map freedesktop urgency levels directly
     try:
         from windows_toasts import InteractableWindowsToaster, Toast, ToastButton
 
+        scenario = None
+        if urgency == "critical":
+            try:
+                from windows_toasts import ToastScenario
+
+                scenario = getattr(ToastScenario, "Important", None)
+            except Exception:
+                scenario = None
         toaster = InteractableWindowsToaster("focus-guard")
-        toast = Toast()
+        if scenario is not None:
+            try:
+                toast = Toast(scenario=scenario)
+            except TypeError:
+                toast = Toast()
+        else:
+            toast = Toast()
         toast.text_fields = [title, message]
         actions = {}
         if callable(on_trust):
             toast.AddAction(ToastButton("Trust this app", arguments="trust"))
             actions["trust"] = on_trust
         if callable(on_snooze):
-            toast.AddAction(ToastButton("Snooze 5m", arguments="snooze"))
+            toast.AddAction(ToastButton(snooze_label, arguments="snooze"))
             actions["snooze"] = on_snooze
         if actions:
             def _on_activated(event_args):

@@ -263,7 +263,7 @@ class TestNotifyActionable(unittest.TestCase):
         gi_mod.require_version.assert_called_once_with("Notify", "0.7")
         notify_mod.init.assert_called_once_with("focus-guard")
         notify_mod.Notification.new.assert_called_once_with(
-            "Focus Guard", "Off-task app", "appointment-soon"
+            "Focus Guard", "Off-task app", "focus-guard"
         )
         notification.set_urgency.assert_called_once_with("CRITICAL")
         notification.show.assert_called_once_with()
@@ -277,6 +277,22 @@ class TestNotifyActionable(unittest.TestCase):
         actions["snooze"][2](notification, "snooze")
         trust_cb.assert_called_once_with()
         snooze_cb.assert_called_once_with()
+
+    def test_notify_actionable_custom_snooze_label(self):
+        notification = MagicMock()
+        gi_mod, gi_repo, _ = self._make_fake_gi(notification)
+
+        with patch.dict(sys.modules, {"gi": gi_mod, "gi.repository": gi_repo}):
+            ok = notifier.notify_actionable(
+                "Focus Guard",
+                "Off-task app",
+                on_snooze=lambda: None,
+                snooze_label="Snooze 15m",
+            )
+
+        self.assertTrue(ok)
+        actions = {c.args[0]: c.args for c in notification.add_action.call_args_list}
+        self.assertEqual(actions["snooze"][1], "Snooze 15m")
 
     def test_notify_actionable_urgency_mapping_and_invalid_fallback(self):
         cases = [

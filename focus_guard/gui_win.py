@@ -23,6 +23,8 @@ from . import signals, state, summary
 from .matcher import Task
 from .monitor import Monitor
 from .notifier import bell, notify_actionable
+from .nudge import NudgeEpisode, build_nudge_copy
+from .nudge_qt import NudgeWindow
 from .session import (
     DEFAULT_TASK,
     GOAL_PRESETS,
@@ -122,6 +124,7 @@ class WinApp:
         state_file=None,
         log_file=None,
         tray_available=None,
+        nudge_enabled=True,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
         if rules_path is not None:
@@ -145,6 +148,9 @@ class WinApp:
         )
         self.sound = bool(sound)
         self.notify_enabled = bool(notify_enabled)
+        self.nudge_enabled = bool(nudge_enabled)
+        self._nudge = None
+        self._nudge_episode = NudgeEpisode()
         self._paused = False
         self._updating_pause_btn = False
         self._active_task_text = self.task_keywords
@@ -363,6 +369,14 @@ class WinApp:
         self.notify_chk.setToolTip("Show desktop notifications when straying from task")
         self.notify_chk.toggled.connect(self._on_notify_toggled)
         pop_layout.addWidget(self.notify_chk)
+
+        self.nudge_chk = QtWidgets.QCheckBox("Show nudge card")
+        self.nudge_chk.setChecked(self.nudge_enabled)
+        self.nudge_chk.setToolTip(
+            "Show an always-on-top Focus Guard card when straying from task"
+        )
+        self.nudge_chk.toggled.connect(self._on_nudge_toggled)
+        pop_layout.addWidget(self.nudge_chk)
 
         self.sound_chk = QtWidgets.QCheckBox("Sound")
         self.sound_chk.setChecked(self.sound)
@@ -758,6 +772,13 @@ class WinApp:
         if self._tray is not None:
             self._tray.hide()
             self._tray = None
+        if self._nudge is not None:
+            try:
+                self._nudge.hide()
+                self._nudge.deleteLater()
+            except Exception:
+                pass
+            self._nudge = None
         try:
             self.monitor.mark_stopped()
         except Exception:
@@ -803,6 +824,40 @@ class WinApp:
             self._last_title = title
             self.win.setWindowTitle(title)
 
+    def _present_nudge(self, copy):
+        if not self.nudge_enabled or self._stopped:
+            return False
+        try:
+            if self._nudge is None:
+                self._nudge = NudgeWindow(
+                    on_back=self._dismiss_nudge,
+                    on_trust=self._trust_from_nudge,
+                    on_break=self._break_from_nudge,
+                )
+            return bool(self._nudge.show_copy(copy))
+        except Exception:
+            return False
+
+    def _hide_nudge(self, reset=False):
+        if self._nudge is not None:
+            try:
+                self._nudge.hide()
+            except Exception:
+                pass
+        if reset and hasattr(self, "_nudge_episode"):
+            self._nudge_episode.clear()
+
+    def _dismiss_nudge(self, *_args):
+        self._nudge_episode.on_dismiss()
+        self._hide_nudge()
+
+    def _trust_from_nudge(self, *_args):
+        self._on_trust_app()
+
+    def _break_from_nudge(self, *_args):
+        self._start_snooze()
+        self._hide_nudge()
+
     def _apply_visual_state(
         self,
         hero_text,
@@ -836,6 +891,8 @@ class WinApp:
             self.grace_bar.hide()
         self._update_tray(tray_tip, badge_cls=badge_cls)
         self._update_tray_labels()
+        if badge_cls != "fg-strayed":
+            self._hide_nudge(reset=True)
 
     # -- UI handlers --------------------------------------------------
     def _set_pause_btn_active(self, active):
@@ -969,6 +1026,11 @@ class WinApp:
 
     def _on_notify_toggled(self, checked):
         self.notify_enabled = bool(checked)
+
+    def _on_nudge_toggled(self, checked):
+        self.nudge_enabled = bool(checked)
+        if not self.nudge_enabled:
+            self._hide_nudge(reset=True)
 
     def _on_sound_toggled(self, checked):
         self.sound = bool(checked)
@@ -1273,27 +1335,47 @@ class WinApp:
             item = self._alert_q.get()
             if item is None or self._stopped:
                 break
-            if len(item) == 5:
+            if len(item) == 7:
+                (
+                    title,
+                    msg,
+                    notify_enabled,
+                    sound_enabled,
+                    urgency,
+                    alert_app,
+                    snooze_label,
+                ) = item
+            elif len(item) == 6:
+                title, msg, notify_enabled, sound_enabled, urgency, alert_app = item
+                snooze_label = "Snooze 5m"
+            elif len(item) == 5:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled, urgency, alert_app = item
+                snooze_label = "Snooze 5m"
             elif len(item) == 4:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled, urgency = item
                 alert_app = None
+                snooze_label = "Snooze 5m"
             else:
+                title = "focus-guard"
                 msg, notify_enabled, sound_enabled = item
                 urgency = "normal"
                 alert_app = None
+                snooze_label = "Snooze 5m"
             errors = []
             for enabled, fn, err_msg in (
                 (
                     notify_enabled,
                     lambda: notify_actionable(
-                        "focus-guard",
+                        title,
                         msg,
                         on_trust=lambda app=alert_app: self._bridge.trust_requested.emit(
                             app or ""
                         ),
                         on_snooze=lambda: self._bridge.snooze_requested.emit(),
                         urgency=urgency,
+                        snooze_label=snooze_label,
                     ),
                     "Desktop notification unavailable",
                 ),
@@ -1311,6 +1393,16 @@ class WinApp:
                 self._bridge.alert_error.emit("; ".join(errors))
 
     # -- Sampling & evaluation ----------------------------------------
+    def _build_nudge_copy(self, sample, res, off_sec, alert_count):
+        return build_nudge_copy(
+            sample,
+            self.task_keywords,
+            res.get("reason", ""),
+            off_sec,
+            alert_count=alert_count,
+            break_seconds=self._selected_snooze_sec(),
+        )
+
     def _reevaluate_last_sample(self, reset_to_on_task=False):
         if self._paused or self.monitor.snooze_remaining() > 0:
             return
@@ -1340,31 +1432,6 @@ class WinApp:
             self._alert_count += 1
         self._update_session_label()
 
-        if (self.notify_enabled or self.sound) and outcome["trigger_alert"]:
-            proc = sample.get("proc") or sample.get("cls") or "(unknown)"
-            if info.get("alert_count", 1) >= 2:
-                msg = "Still off-task (%dm) on %s — %s" % (
-                    max(1, int(info.get("off_task_sec", 0) // 60)),
-                    proc,
-                    res["reason"],
-                )
-            else:
-                msg = "Strayed from task '%s': %s" % (
-                    self.task_keywords,
-                    sample.get("title") or "(none)",
-                )
-            try:
-                self._alert_q.put_nowait(
-                    (
-                        msg,
-                        self.notify_enabled,
-                        self.sound,
-                        info.get("urgency", "normal"),
-                        sample.get("proc") or sample.get("cls") or "",
-                    )
-                )
-            except queue.Full:
-                pass
         if outcome["state_changed"]:
             print("[%s] state: %s" % (time.strftime("%H:%M:%S"), info["state"]))
 
@@ -1373,10 +1440,57 @@ class WinApp:
         )
         off_sec = info.get("off_task_sec", 0.0)
         grace_sec = info.get("grace_sec", self.grace_sec)
+        trigger_alert = bool(outcome.get("trigger_alert"))
+        alert_count = info.get("alert_count", 1)
+        recovering = bool(info.get("on_task") or info.get("recovering"))
+        copy = None
+        nudge_shown = False
+
+        if phase == "strayed":
+            if recovering:
+                self._hide_nudge()
+                self._nudge_episode.on_on_task()
+            else:
+                if trigger_alert:
+                    self._nudge_episode.on_alert()
+                else:
+                    self._nudge_episode.on_strayed()
+                if self.nudge_enabled and self._nudge_episode.visible:
+                    copy = self._build_nudge_copy(sample, res, off_sec, alert_count)
+                    nudge_shown = self._present_nudge(copy)
+                    if not nudge_shown:
+                        self._hide_nudge()
+                else:
+                    self._hide_nudge()
+        else:
+            self._hide_nudge()
+            if phase == "on_task":
+                self._nudge_episode.on_on_task()
+            else:
+                self._nudge_episode.clear()
+
+        if trigger_alert:
+            if copy is None:
+                copy = self._build_nudge_copy(sample, res, off_sec, alert_count)
+            toast_needed = bool(self.notify_enabled and not nudge_shown)
+            if toast_needed or self.sound:
+                try:
+                    self._alert_q.put_nowait(
+                        (
+                            copy.toast_title,
+                            copy.toast_body,
+                            toast_needed,
+                            self.sound,
+                            info.get("urgency", "normal"),
+                            sample.get("proc") or sample.get("cls") or "",
+                            copy.toast_snooze_label,
+                        )
+                    )
+                except queue.Full:
+                    pass
 
         if phase == "strayed":
             state_word = "DISTRACTED"
-            recovering = bool(info.get("on_task") or info.get("recovering"))
             self._set_grace_bar_style("fg-strayed-bar")
             self._apply_visual_state(
                 hero_text="DISTRACTED",
@@ -1448,6 +1562,7 @@ class WinApp:
         outcome = self.monitor.step(sample, now_mono=now_mono)
         kind = outcome["kind"]
         if kind == "self_window":
+            self._hide_nudge()
             return
         if outcome.get("snooze_resumed"):
             self.snooze_btn.setText(self._break_btn_label())
@@ -1549,8 +1664,9 @@ def main(argv=None):
     )
     p.add_argument(
         "--sound",
-        action="store_true",
-        help="Play the system bell when an alert fires",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Play the system bell when an alert fires (default: on; use --no-sound to mute)",
     )
     p.add_argument(
         "--no-notify",

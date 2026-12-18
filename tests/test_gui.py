@@ -526,6 +526,52 @@ class _FakeMenu(_FakeWidget):
         )
 
 
+class _FakeNudgeWindow:
+    def __init__(self, gtk=None, gdk=None, on_back=None, on_trust=None, on_break=None):
+        self.gtk = gtk
+        self.gdk = gdk
+        self.on_back = on_back
+        self.on_trust = on_trust
+        self.on_break = on_break
+        self.copy = None
+        self.visible = False
+        self.destroyed = False
+        self.show_calls = 0
+        self.hide_calls = 0
+        self.show_result = True
+        self.show_exc = None
+
+    def show_copy(self, copy):
+        self.show_calls += 1
+        if self.show_exc is not None:
+            raise self.show_exc
+        if not self.show_result:
+            return False
+        self.copy = copy
+        self.visible = True
+        return True
+
+    def hide(self):
+        self.hide_calls += 1
+        self.visible = False
+
+    def destroy(self):
+        self.destroyed = True
+        self.visible = False
+
+    def click_back(self):
+        if callable(self.on_back):
+            self.on_back()
+
+    def click_trust(self):
+        if callable(self.on_trust):
+            self.on_trust()
+
+    def click_break(self):
+        if callable(self.on_break):
+            self.on_break()
+
+
 class _FakeStatusIcon(_FakeWidget):
     def __init__(self, icon_name=None):
         super().__init__()
@@ -576,6 +622,12 @@ class _HeadlessGuiMixin:
         created_menus = []
         created_status_icons = []
         created_images = []
+        created_nudges = []
+
+        def make_nudge(*args, **kwargs):
+            nw = _FakeNudgeWindow(*args, **kwargs)
+            created_nudges.append(nw)
+            return nw
 
         def make_box(*args, **kwargs):
             box = _FakeBox(*args, **kwargs)
@@ -825,6 +877,7 @@ class _HeadlessGuiMixin:
             "menus": created_menus,
             "status_icons": created_status_icons,
             "images": created_images,
+            "nudge_windows": created_nudges,
         }
 
         fake_gtk = _DelegatingModule(
@@ -866,6 +919,9 @@ class _HeadlessGuiMixin:
         )
         stack.enter_context(mock.patch.object(gui, "Gtk", fake_gtk))
         stack.enter_context(mock.patch.object(gui, "GLib", fake_glib))
+        stack.enter_context(
+            mock.patch.object(gui, "NudgeWindow", side_effect=make_nudge)
+        )
 
         if not spawn_threads:
             mocks["Thread"] = stack.enter_context(
@@ -990,6 +1046,24 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
             rc = gui.main(["--task", "python"])
         self.assertEqual(rc, 0)
         rel_lock2.assert_called_once_with(lock_obj)
+        app_cls.assert_called_once_with(
+            "python",
+            1.0,
+            sound=True,
+            notify_enabled=True,
+            grace_sec=30.0,
+        )
+
+        with (
+            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+            mock.patch.object(gui.state, "release_lock"),
+            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+            mock.patch.object(gui, "App") as app_cls,
+            mock.patch.object(gui.Gtk, "main"),
+            mock.patch.object(gui, "_set_app_metadata"),
+        ):
+            rc = gui.main(["--task", "python", "--no-sound"])
+        self.assertEqual(rc, 0)
         app_cls.assert_called_once_with(
             "python",
             1.0,
@@ -1192,8 +1266,9 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.settings_btn.use_underline)
         pop_box = pop.child
         self.assertIn(self.app.notify_chk, pop_box.children)
+        self.assertIn(self.app.nudge_chk, pop_box.children)
         self.assertIn(self.app.sound_chk, pop_box.children)
-        delay_row = pop_box.children[2]
+        delay_row = pop_box.children[3]
         self.assertIn(self.app.grace_combo, delay_row.children)
         self.assertEqual(self.app.feedback.label, "")
 
@@ -1557,15 +1632,41 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn("OFF TASK — firefox: Distraction detected: youtube", log_text)
         self.assertIn("DISTRACTED — firefox: Distraction detected: youtube", log_text)
 
-        # Exactly one alert enqueued for the strayed transition.
+        # The nudge card shows the drift copy; sound-only queue entry remains.
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        self.assertEqual(nudge.copy.header, "Off task for 8s")
+        self.assertEqual(nudge.copy.goal, "Goal: python terminal")
+        self.assertEqual(nudge.copy.app_label, "youtube.com in firefox")
+        self.assertEqual(nudge.copy.why, "Distraction detected: youtube")
+        self.assertEqual(nudge.copy.window_title, "Cat Videos")
+        self.assertEqual(nudge.copy.back_label, "Back to task")
+        self.assertEqual(nudge.copy.break_label, "Take a 5m break")
+        self.assertEqual(
+            nudge.copy.toast_title, "Focus Guard — You've drifted"
+        )
+        self.assertEqual(
+            nudge.copy.toast_body,
+            "youtube.com in firefox · off for 8s · Distraction detected: youtube",
+        )
         self.assertEqual(self.app._alert_q.qsize(), 1)
-        msg, notify_flag, sound_flag, urgency, alert_app = self.app._alert_q.get_nowait()
-        self.assertIn("python terminal", msg)
-        self.assertIn("Cat Videos", msg)
-        self.assertTrue(notify_flag)
+        (
+            toast_title,
+            msg,
+            notify_flag,
+            sound_flag,
+            urgency,
+            alert_app,
+            snooze_label,
+        ) = self.app._alert_q.get_nowait()
+        self.assertEqual(toast_title, "Focus Guard — You've drifted")
+        self.assertIn("youtube.com in firefox", msg)
+        self.assertIn("Distraction detected: youtube", msg)
+        self.assertFalse(notify_flag)
         self.assertTrue(sound_flag)
         self.assertEqual(urgency, "normal")
         self.assertEqual(alert_app, "firefox")
+        self.assertEqual(snooze_label, "Snooze 5m")
 
     def test_wall_clock_jump_does_not_disrupt_grace_or_session_timing(self):
         off_task = {
@@ -1936,6 +2037,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertNotIn("firefox", self.app.rules.list_rules()["trusted_apps"])
 
         self.app._stopped = False
+        self.app.nudge_enabled = False
         self.app.grace_sec = 0.0
         self.app.detector.grace_sec = 0.0
         sample = {
@@ -1948,7 +2050,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         }
         self.app._on_sample(self.app._generation, sample)
         item = self.app._alert_q.get_nowait()
-        self.assertEqual(item[4], "Chromium")
+        self.assertEqual(item[5], "Chromium")
 
     def test_notify_and_sound_checkboxes_toggle_flags(self):
         notify_cbs = [
@@ -2119,16 +2221,55 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             "state_changed": False,
         }
         self.app._apply_evaluated_outcome(sample, outcome, now_mono=100.0)
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        self.assertEqual(nudge.copy.header, "Still off task · 2m 5s")
+        self.assertEqual(
+            nudge.copy.toast_title, "Focus Guard — Still off task"
+        )
+        self.assertEqual(
+            nudge.copy.toast_body,
+            "Still off task for 2m 5s · youtube.com in firefox"
+            " · Distraction detected: youtube",
+        )
+        self.assertTrue(self.app._alert_q.empty())
+
+        # With the nudge card disabled, the upgraded toast fallback is queued.
+        self.app.nudge_enabled = False
+        self.app._apply_evaluated_outcome(sample, outcome, now_mono=100.0)
         self.assertEqual(self.app._alert_q.qsize(), 1)
-        msg, notify_flag, sound_flag, urgency, alert_app = self.app._alert_q.get_nowait()
-        self.assertIn("Still off-task (2m) on firefox", msg)
-        self.assertIn("Distraction detected: youtube", msg)
+        (
+            toast_title,
+            msg,
+            notify_flag,
+            sound_flag,
+            urgency,
+            alert_app,
+            snooze_label,
+        ) = self.app._alert_q.get_nowait()
+        self.assertEqual(toast_title, "Focus Guard — Still off task")
+        self.assertEqual(
+            msg,
+            "Still off task for 2m 5s · youtube.com in firefox"
+            " · Distraction detected: youtube",
+        )
         self.assertTrue(notify_flag)
         self.assertEqual(sound_flag, self.app.sound)
         self.assertEqual(urgency, "critical")
         self.assertEqual(alert_app, "firefox")
+        self.assertEqual(snooze_label, "Snooze 5m")
 
-        self.app._alert_q.put((msg, notify_flag, sound_flag, urgency, alert_app))
+        self.app._alert_q.put(
+            (
+                toast_title,
+                msg,
+                notify_flag,
+                sound_flag,
+                urgency,
+                alert_app,
+                snooze_label,
+            )
+        )
         self.app._alert_q.put(None)
         with (
             mock.patch.object(gui, "notify_actionable", return_value=True) as notify_m,
@@ -2136,8 +2277,11 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         ):
             self.app._alert_loop()
         notify_m.assert_called_once()
-        self.assertEqual(notify_m.call_args[0], ("focus-guard", msg))
+        self.assertEqual(
+            notify_m.call_args[0], ("Focus Guard — Still off task", msg)
+        )
         self.assertEqual(notify_m.call_args[1]["urgency"], "critical")
+        self.assertEqual(notify_m.call_args[1]["snooze_label"], "Snooze 5m")
         self.mocks["idle_add"].reset_mock()
         notify_m.call_args[1]["on_trust"]()
         notify_m.call_args[1]["on_snooze"]()
@@ -2601,6 +2745,253 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             self.app.feedback.label, "Break ended — monitoring resumed"
         )
+
+
+class TestNudgeCardFlow(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.rules_path = self._make_rules_path()
+        self.app = gui.App(
+            "python terminal", 1.0, grace_sec=8.0, rules_path=self.rules_path
+        )
+        self.sample = {
+            "win_id": "0x10",
+            "title": "Cat Videos",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": "https://www.youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+
+    def _make_nudge_outcome(
+        self,
+        *,
+        trigger_alert=True,
+        alert=True,
+        alert_count=1,
+        off_task_sec=40.0,
+        urgency="normal",
+        on_task=False,
+        recovering=False,
+        phase="strayed",
+        state=None,
+        reason="Distraction detected: youtube",
+    ):
+        if state is None:
+            state = "on_task" if (on_task and not recovering) else "strayed"
+        return {
+            "eval": {"on_task": on_task, "reason": reason},
+            "info": {
+                "on_task": on_task,
+                "state": state,
+                "phase": phase,
+                "off_task_sec": off_task_sec,
+                "grace_sec": 8.0,
+                "alert": alert,
+                "recovering": recovering,
+                "alert_count": alert_count,
+                "urgency": urgency,
+            },
+            "trigger_alert": trigger_alert,
+            "state_changed": False,
+        }
+
+    def test_card_shows_updates_dismisses_and_reappears_on_repeat(self):
+        self.app.snooze_combo.set_active(2)  # 15m break
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=10.0
+        )
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        self.assertEqual(nudge.copy.header, "Off task for 40s")
+        self.assertEqual(nudge.copy.break_label, "Take a 15m break")
+        self.assertEqual(nudge.copy.toast_snooze_label, "Snooze 15m")
+
+        # Back to task dismisses until the next repeat alert.
+        nudge.click_back()
+        self.assertFalse(nudge.visible)
+        self.assertTrue(self.app._nudge_episode.dismissed)
+        self.app._apply_evaluated_outcome(
+            self.sample,
+            self._make_nudge_outcome(
+                trigger_alert=False, alert=False, off_task_sec=45.0
+            ),
+            now_mono=11.0,
+        )
+        self.assertFalse(nudge.visible)
+
+        # Repeat alert re-shows the card with updated duration.
+        self.app._apply_evaluated_outcome(
+            self.sample,
+            self._make_nudge_outcome(
+                alert_count=2, off_task_sec=220.0, urgency="critical"
+            ),
+            now_mono=12.0,
+        )
+        self.assertTrue(nudge.visible)
+        self.assertEqual(nudge.copy.header, "Still off task · 3m 40s")
+        self.assertEqual(nudge.copy.toast_title, "Focus Guard — Still off task")
+        self.assertFalse(self.app._nudge_episode.dismissed)
+
+    def test_card_hides_on_recovery_pause_break_idle_and_self_window(self):
+        # Recovery hides on the first on-task confirmation sample.
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=10.0
+        )
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        self.app._apply_evaluated_outcome(
+            self.sample,
+            self._make_nudge_outcome(
+                trigger_alert=False,
+                alert=False,
+                on_task=True,
+                recovering=True,
+                state="strayed",
+                reason="Matched goal keyword 'python'",
+            ),
+            now_mono=11.0,
+        )
+        self.assertFalse(nudge.visible)
+        self.assertFalse(self.app._nudge_episode.visible)
+
+        # Pause hides and clears the episode.
+        self.app._nudge_episode.on_alert()
+        self.assertTrue(self.app._present_nudge(nudge.copy))
+        self.assertTrue(nudge.visible)
+        self.app.pause_btn.set_active(True)
+        self.app._on_pause_toggled(self.app.pause_btn)
+        self.assertFalse(nudge.visible)
+
+        # Break start hides the card.
+        self.app._nudge_episode.on_alert()
+        self.assertTrue(self.app._present_nudge(nudge.copy))
+        self.assertTrue(nudge.visible)
+        self.app._on_snooze_clicked()
+        self.assertFalse(nudge.visible)
+        self.assertGreater(self.app.monitor.snooze_remaining(), 0.0)
+        self.app._on_snooze_clicked()  # end break
+
+        # Idle / no active window hide the card through visual state.
+        self.app._nudge_episode.on_alert()
+        self.assertTrue(self.app._present_nudge(nudge.copy))
+        with mock.patch.object(
+            self.app.monitor,
+            "step",
+            return_value={"kind": "idle", "snooze_resumed": False},
+        ):
+            self.app._on_sample(self.app._generation, self.sample)
+        self.assertFalse(nudge.visible)
+
+        # Focusing Focus Guard itself hides the card.
+        self.app._nudge_episode.on_alert()
+        self.assertTrue(self.app._present_nudge(nudge.copy))
+        with mock.patch.object(
+            self.app.monitor,
+            "step",
+            return_value={"kind": "self_window"},
+        ):
+            self.app._on_sample(
+                self.app._generation, {"pid": os.getpid(), "win_id": "0x1"}
+            )
+        self.assertFalse(nudge.visible)
+
+    def test_trust_and_break_card_buttons_and_settings_toggle(self):
+        # Trust button uses the last sampled app and flips the verdict.
+        self.app.detector.grace_sec = 0.0
+        self.app.grace_sec = 0.0
+        sample = {
+            "win_id": "0x20",
+            "title": "Weather Forecast",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": "https://example.com",
+            "idle_ms": 100,
+        }
+        self.app._on_sample(self.app._generation, sample)
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        nudge.click_trust()
+        self.assertEqual(self.app.hero_state.label, "ON TASK")
+        self.assertIn("firefox", self.app.rules.list_rules()["trusted_apps"])
+        self.assertFalse(nudge.visible)
+
+        # Break button starts break and hides the card.
+        self.app.detector.grace_sec = 8.0
+        self.app._nudge_episode.on_alert()
+        self.app._nudge_episode.on_strayed()
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=20.0
+        )
+        self.assertTrue(nudge.visible)
+        nudge.click_break()
+        self.assertGreater(self.app.monitor.snooze_remaining(), 0.0)
+        self.assertFalse(nudge.visible)
+        self.app._on_snooze_clicked()  # end break
+
+        # Settings toggle disables the card and hides it immediately.
+        toggled = [
+            cb for sig, cb in self.app.nudge_chk.connected if sig == "toggled"
+        ]
+        self.assertEqual(len(toggled), 1)
+        self.app.nudge_enabled = True
+        self.app._nudge_episode.on_alert()
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=21.0
+        )
+        self.assertTrue(nudge.visible)
+        self.app.nudge_chk.set_active(False)
+        toggled[0](self.app.nudge_chk)
+        self.assertFalse(self.app.nudge_enabled)
+        self.assertFalse(nudge.visible)
+
+    def test_toast_fallback_when_nudge_disabled_or_presentation_fails(self):
+        # Disabled card queues the upgraded toast with selected snooze label.
+        self.app.snooze_combo.set_active(2)
+        self.app.nudge_enabled = False
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=30.0
+        )
+        self.assertEqual(len(self.mocks["nudge_windows"]), 0)
+        self.assertEqual(self.app._alert_q.qsize(), 1)
+        item = self.app._alert_q.get_nowait()
+        self.assertEqual(item[0], "Focus Guard — You've drifted")
+        self.assertIn("youtube.com in firefox", item[1])
+        self.assertIn("off for 40s", item[1])
+        self.assertTrue(item[2])
+        self.assertEqual(item[6], "Snooze 15m")
+
+        # Presentation failure or exception falls back to the toast.
+        self.app.nudge_enabled = True
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=30.5
+        )
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+        for failure in ("return_false", "raise"):
+            with self.subTest(failure=failure):
+                nudge.show_result = True
+                nudge.show_exc = None
+                self.app._apply_evaluated_outcome(
+                    self.sample, self._make_nudge_outcome(), now_mono=31.0
+                )
+                self.assertTrue(nudge.visible)
+                nudge.show_result = failure != "return_false"
+                nudge.show_exc = (
+                    RuntimeError("no display") if failure == "raise" else None
+                )
+                # Force a fresh alert after a new episode.
+                self.app._nudge_episode.clear()
+                self.app._apply_evaluated_outcome(
+                    self.sample, self._make_nudge_outcome(), now_mono=32.0
+                )
+                self.assertFalse(nudge.visible)
+                self.assertEqual(self.app._alert_q.qsize(), 1)
+                fallback = self.app._alert_q.get_nowait()
+                self.assertTrue(fallback[2])
 
 
 class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):

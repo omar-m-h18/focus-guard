@@ -41,11 +41,23 @@ def _on_notification_closed(notif, *_args):
         _ACTIVE_NOTIFICATIONS.discard(notif)
 
 
-def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="normal"):
+def notify_actionable(
+    title,
+    message,
+    on_trust=None,
+    on_snooze=None,
+    urgency="normal",
+    snooze_label="Snooze 5m",
+):
     """Send a desktop notification with optional Trust/Snooze actions; fallback to notify()."""
     if sys.platform == "win32":
         return backend.notify_actionable(
-            title, message, on_trust=on_trust, on_snooze=on_snooze, urgency=urgency
+            title,
+            message,
+            on_trust=on_trust,
+            on_snooze=on_snooze,
+            urgency=urgency,
+            snooze_label=snooze_label,
         )
     level = urgency if urgency in _VALID_URGENCIES else "normal"
     n = None
@@ -57,7 +69,7 @@ def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="no
 
         if not hasattr(Notify, "is_initted") or not Notify.is_initted():
             Notify.init("focus-guard")
-        n = Notify.Notification.new(title, message, "appointment-soon")
+        n = Notify.Notification.new(title, message, "focus-guard")
         if hasattr(n, "set_urgency"):
             urgency_map = {
                 "low": Notify.Urgency.LOW,
@@ -68,7 +80,7 @@ def notify_actionable(title, message, on_trust=None, on_snooze=None, urgency="no
         if callable(on_trust):
             n.add_action("trust", "Trust this app", lambda _n, _a: on_trust())
         if callable(on_snooze):
-            n.add_action("snooze", "Snooze 5m", lambda _n, _a: on_snooze())
+            n.add_action("snooze", snooze_label, lambda _n, _a: on_snooze())
         has_connect = hasattr(n, "connect")
         if has_connect:
             n.connect("closed", _on_notification_closed)
