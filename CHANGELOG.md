@@ -2,6 +2,18 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Updates button** in both the GTK3 and PySide6 GUIs opens the GitHub Releases page in the default browser (no network code in Focus Guard).
+- Plain-language install instructions and an **Updating Focus Guard** section in README and release notes.
+- AUR packaging metadata (`.SRCINFO` and release tarball checksum) and WinGet manifests for `v0.2.0`.
+
+### Changed
+- Windows upgrades now close Focus Guard cleanly through Restart Manager (registers for application restart, handles session-end close requests, and exits the event loop instead of hiding to tray).
+- Inno Setup installer explicitly enables `CloseApplications` and `RestartApplications`.
+- CI runs only the Linux test job; Windows release packaging remains on `windows-latest`.
+
 ## [0.2.0] - 2026-12-18
 
 Cross-platform Windows support on top of the 0.1.0 Linux/X11 release.

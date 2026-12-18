@@ -184,6 +184,18 @@ def has_active_window(sample):
         return False
 
 
+def register_restart():
+    """Register this process for restart by the Windows Restart Manager."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = kernel32.RegisterApplicationRestart
+        fn.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_long
+        return fn(None, 0) == 0
+    except Exception:
+        return False
+
+
 def idle_ms():
     """Milliseconds since last user input on Windows, or None if unavailable."""
     try:

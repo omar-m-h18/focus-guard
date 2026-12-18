@@ -1,7 +1,7 @@
 """Headless unit tests for focus_guard.gui_win (PySide6 Windows GUI).
 
 Skips cleanly when PySide6 is not installed (e.g. standard Linux CI/dev),
-and runs under QT_QPA_PLATFORM=offscreen on Windows CI.
+and runs under QT_QPA_PLATFORM=offscreen when PySide6 is available.
 """
 
 import os
@@ -13,7 +13,7 @@ from unittest import mock
 
 try:
     from PySide6 import QtCore, QtWidgets
-    from focus_guard import gui_win, state
+    from focus_guard import gui_win, session, state
 
     _PYSIDE6_ERROR = None
 except ImportError as exc:
@@ -115,6 +115,44 @@ class TestWinApp(unittest.TestCase):
 
         self.assertEqual(gui_win.main(["--interval", "0"]), 1)
         self.assertEqual(gui_win.main(["--task", "!!!"]), 1)
+
+    def test_updates_button_opens_releases_page_and_reports_failure(self):
+        app, _ = self._make_app()
+        self.assertEqual(
+            app.updates_btn.toolTip(),
+            "Open the GitHub Releases page to download the latest version",
+        )
+        with mock.patch.object(
+            gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
+        ) as open_url:
+            app.updates_btn.click()
+        open_url.assert_called_once()
+        self.assertEqual(
+            open_url.call_args.args[0].toString(), session.RELEASES_URL
+        )
+
+        with mock.patch.object(
+            gui_win.QtGui.QDesktopServices, "openUrl", return_value=False
+        ):
+            app.updates_btn.click()
+        self.assertIn("Could not open browser", app.feedback.text())
+
+    def test_session_end_exits_cleanly_instead_of_hiding_to_tray(self):
+        app, _ = self._make_app(tray_available=True)
+        app.win.show()
+        self.qt_app.processEvents()
+        self.assertTrue(app.win.isVisible())
+        self.assertFalse(app._quitting)
+
+        with mock.patch.object(QtWidgets.QApplication, "quit") as quit_mock:
+            app._on_commit_data_request()
+
+        quit_mock.assert_called_once_with()
+        self.assertTrue(app._quitting)
+        self.assertTrue(app._stopped)
+        self.assertIsNone(app._tray)
+        self.qt_app.processEvents()
+        self.assertFalse(app.win.isVisible())
 
     def test_goal_dirty_apply_and_presets(self):
         app, _ = self._make_app(task_keywords="python coding")

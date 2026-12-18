@@ -38,7 +38,7 @@ if [[ -n "${FOCUS_GUARD_LOCAL:-}" ]] && [[ -f "${startdir:-.}/../../pyproject.to
     sha256sums=()
 else
     source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-    sha256sums=('SKIP')
+    sha256sums=('2640b75fcbe56af197a86113cf6d8c80c1a03e748244a428b29f34134ee086f6')
 fi
 
 _resolve_src() {

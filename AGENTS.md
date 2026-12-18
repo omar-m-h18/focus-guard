@@ -24,9 +24,8 @@ python3 -m py_compile focus_guard/*.py
 # Full unit test suite (headless, Linux)
 DISPLAY="" python3 -m unittest discover -s tests -v
 
-# Windows test suite (runs on windows-latest in CI; PySide6 module skips on Linux)
-pip install -e ".[win]"
-python -m unittest discover -s tests -v
+# Windows test suite (local/manual; PySide6 module skips on Linux)
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # CLI / GUI entrypoints
 ./focus-guard start --task "python terminal focus"
@@ -48,16 +47,16 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound] 
 - `focus_guard/notifier.py` — `notify()` (`Notify 0.7` with `Trust this app` / `Snooze 5m` actions, falling back to `notify-send`) and `bell()` (`paplay` / `pw-play` / `canberra-gtk-play`).
 - `focus_guard/summary.py` — aggregates `log.jsonl` (+ `log.jsonl.1`) into focus rate, time breakdown, longest streak, alert count, and top distractions.
 - `focus_guard/cli.py` — `main(argv=None)` argparse CLI (`start`, `status`, `log`, `summary`, `rules`).
-- `focus_guard/gui.py` — `App` GTK3 window (Hero status card, goal presets, rule buttons, `Break 5m` snooze, `Daily summary…`, `Manage rules…`, collapsible activity log, optional tray). Dispatches `main()` to `gui_win` on Windows.
-- `focus_guard/gui_win.py` — `WinApp` PySide6 (Qt6) window mirroring the GTK3 UX with `QSystemTrayIcon`, toast notifications, and Qt signal bridges.
-- `packaging/win/` — PyInstaller spec (`focus-guard-gui.exe` + `focus-guard.exe`) and Inno Setup per-user installer.
+- `focus_guard/gui.py` — `App` GTK3 window (Hero status card, goal presets, rule buttons, `Break 5m` snooze, `Daily summary…`, `Manage rules…`, `Updates`, collapsible activity log, optional tray). Dispatches `main()` to `gui_win` on Windows.
+- `focus_guard/gui_win.py` — `WinApp` PySide6 (Qt6) window mirroring the GTK3 UX with `QSystemTrayIcon`, toast notifications, `Updates`, and Qt signal bridges. Handles `commitDataRequest` for clean installer/session shutdown; `win32.register_restart()` registers for Restart Manager restart.
+- `packaging/win/` — PyInstaller spec (`focus-guard-gui.exe` + `focus-guard.exe`) and Inno Setup per-user installer (`CloseApplications=yes`, `RestartApplications=yes`).
 
 ## Testing & Gotchas
 
 - **Headless GTK testing**: patch `gui.Gtk` / `gui.GLib` attributes with `unittest.mock.patch.object` (see `tests/test_gui.py`); **never mutate `sys.modules`** to mock `gi`.
-- **Headless Qt testing**: run with `QT_QPA_PLATFORM=offscreen` (see Windows CI). Patch `QtWidgets.QDialog.exec` with `new=fake_exec` (a plain function receives `self`), not `autospec=True, side_effect=...` — the latter calls the side effect with no arguments under PySide6.
+- **Headless Qt testing**: run with `QT_QPA_PLATFORM=offscreen` (PySide6 not installed in standard Linux CI; `test_gui_win` skips cleanly when PySide6 is absent). Patch `QtWidgets.QDialog.exec` with `new=fake_exec` (a plain function receives `self`), not `autospec=True, side_effect=...` — the latter calls the side effect with no arguments under PySide6.
 - **Built-in distraction precedence**: `DISTRACTION_KEYWORDS` (e.g. `youtube`) outrank `trusted_apps`, so trusting a browser keeps distracting sites flagged; only flagged user rules outrank built-ins.
-- **Windows CI**: `.github/workflows/ci.yml` runs the suite on `windows-latest` with PySide6/`windows-toasts`; PySide6 GUI tests skip cleanly on Linux.
+- **CI scope**: `.github/workflows/ci.yml` runs the Linux test job only; the Windows release packaging still runs on `windows-latest` when a `v*` tag is pushed. PySide6 GUI tests skip cleanly on Linux without PySide6.
 - **State isolation**: tests must pass `rules_path`, `state_file`, and `log_file` inside `tempfile.TemporaryDirectory()` so they never touch `~/.local/state/focus-guard/`.
 - **Idle > 30 s**: pauses sampling (`IDLE — PAUSED`) without incrementing off-task time or resetting state.
 - **No active window (`0x0`)**: `has_active_window()` returns `False`; skip evaluation and preserve last known state.

@@ -35,6 +35,7 @@ from . import signals, state, summary  # noqa: E402
 from .matcher import Task  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
+from .session import RELEASES_URL  # noqa: E402
 
 MAX_ITEMS = 50
 SNOOZE_SEC = 300
@@ -436,6 +437,18 @@ class App:
         )
         manage_btn.connect("clicked", self._on_manage_rules)
         fb_row.pack_start(manage_btn, False, False, 0)
+
+        updates_btn = Gtk.Button.new_with_mnemonic("_Updates")
+        updates_btn.set_tooltip_text(
+            "Open the GitHub Releases page to download the latest version"
+        )
+        _set_accessible(
+            updates_btn,
+            description="Open the GitHub Releases page in your browser to download the latest version",
+        )
+        updates_btn.connect("clicked", self._on_open_updates)
+        fb_row.pack_start(updates_btn, False, False, 0)
+        self.updates_btn = updates_btn
 
         # progressive-disclosure settings popover
         self.notify_chk = Gtk.CheckButton.new_with_mnemonic("_Notifications")
@@ -1371,6 +1384,18 @@ class App:
         self.feedback.set_label(f"Flagged app '{app_name}' as distraction")
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
+
+    def _on_open_updates(self, *_args):
+        try:
+            opened = Gtk.show_uri_on_window(
+                self.win, RELEASES_URL, getattr(Gdk, "CURRENT_TIME", 0)
+            )
+        except Exception:
+            opened = False
+        if not opened:
+            self.feedback.set_label(
+                f"Could not open browser — visit {RELEASES_URL}"
+            )
 
     def _on_manage_rules(self, *_args):
         dialog = Gtk.Dialog(

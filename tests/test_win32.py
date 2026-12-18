@@ -265,6 +265,30 @@ class TestNotificationsAndBell(unittest.TestCase):
         snoozed.assert_called_once_with()
 
 
+class TestRestartRegistration(unittest.TestCase):
+    def test_register_restart_success_and_failure(self):
+        kernel32 = mock.MagicMock()
+        kernel32.RegisterApplicationRestart.return_value = 0
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", return_value=kernel32, create=True
+        ):
+            self.assertTrue(win32.register_restart())
+        fn = kernel32.RegisterApplicationRestart
+        self.assertEqual(fn.call_args.args, (None, 0))
+        self.assertEqual(fn.argtypes, [win32.ctypes.c_wchar_p, win32.ctypes.c_uint32])
+
+        kernel32.RegisterApplicationRestart.return_value = -1
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", return_value=kernel32, create=True
+        ):
+            self.assertFalse(win32.register_restart())
+
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", side_effect=OSError("fail"), create=True
+        ):
+            self.assertFalse(win32.register_restart())
+
+
 class TestCollectAndWindowHelpers(unittest.TestCase):
     def test_has_active_window_handles_hex_int_and_empty(self):
         self.assertFalse(win32.has_active_window(None))

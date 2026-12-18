@@ -1,6 +1,7 @@
 """Shared UI-agnostic session constants and formatting helpers for focus-guard."""
 
 DEFAULT_TASK = "focus guard python terminal"
+RELEASES_URL = "https://github.com/omar-m-h18/focus-guard/releases/latest"
 GRACE_CHOICES = (15, 30, 45, 60)
 SNOOZE_CHOICES = (120, 300, 900)
 SNOOZE_SEC = 300

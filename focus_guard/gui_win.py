@@ -28,6 +28,7 @@ from .session import (
     GOAL_PRESETS,
     GRACE_CHOICES,
     MAX_ITEMS,
+    RELEASES_URL,
     SNOOZE_CHOICES,
     SNOOZE_SEC,
     format_session_text,
@@ -338,6 +339,13 @@ class WinApp:
         manage_btn.setToolTip("View and remove saved trusted or flagged rules")
         manage_btn.clicked.connect(self._on_manage_rules)
         fb_row.addWidget(manage_btn)
+
+        self.updates_btn = QtWidgets.QPushButton("Updates")
+        self.updates_btn.setToolTip(
+            "Open the GitHub Releases page to download the latest version"
+        )
+        self.updates_btn.clicked.connect(self._on_open_updates)
+        fb_row.addWidget(self.updates_btn)
         fb_row.addStretch(1)
 
         self.settings_btn = QtWidgets.QPushButton("Settings")
@@ -662,6 +670,22 @@ class WinApp:
             self._hide_to_tray()
             return True
         return False
+
+    def _prepare_for_external_shutdown(self):
+        """Stop cleanly for an installer/session shutdown instead of hiding to tray."""
+        self._quitting = True
+        try:
+            self.win.close()
+        except Exception:
+            pass
+        self.shutdown()
+
+    def _on_commit_data_request(self, _session_manager=None):
+        """Handle Windows session-end / Restart Manager close requests."""
+        self._prepare_for_external_shutdown()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # -- Shortcuts & window toggles -----------------------------------
     def _accel_focus_goal(self):
@@ -1050,6 +1074,14 @@ class WinApp:
         self._reevaluate_last_sample(reset_to_on_task=False)
 
     # -- Dialogs ------------------------------------------------------
+    def _on_open_updates(self, *_args):
+        opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL))
+        if not opened:
+            self.feedback.setText(
+                f"Could not open browser — visit {RELEASES_URL}"
+            )
+        return opened
+
     def _on_manage_rules(self):
         dialog = QtWidgets.QDialog(self.win)
         dialog.setWindowTitle("Manage Rules")
@@ -1554,6 +1586,10 @@ def main(argv=None):
         tray_available = QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()
         if tray_available:
             qt_app.setQuitOnLastWindowClosed(False)
+        if sys.platform == "win32":
+            from .backends import backend
+
+            backend.register_restart()
         win_app = WinApp(
             args.task,
             args.interval,
@@ -1563,6 +1599,7 @@ def main(argv=None):
             tray_available=tray_available,
         )
         qt_app.aboutToQuit.connect(win_app.shutdown)
+        qt_app.commitDataRequest.connect(win_app._on_commit_data_request)
         return int(qt_app.exec())
     finally:
         state.release_lock(lock_fd)

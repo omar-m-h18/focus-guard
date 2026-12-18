@@ -1151,7 +1151,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         for txt in mnemonic_texts:
             idx = txt.index("_")
             chars.append(txt[idx + 1].lower())
-        self.assertEqual(len(chars), 14)
+        self.assertEqual(len(chars), 15)
         self.assertEqual(
             set(chars),
             {
@@ -1169,6 +1169,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
                 "c",
                 "a",
                 "d",
+                "u",
             },
         )
         self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
@@ -2965,6 +2966,38 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.app = gui.App(
             "python terminal", 1.0, grace_sec=8.0, rules_path=self._make_rules_path()
         )
+
+    def test_updates_button_opens_releases_page_and_reports_failure(self):
+        updates_btn = [b for b in self.mocks["buttons"] if b.label == "_Updates"][0]
+        self.assertTrue(updates_btn.mnemonic)
+        self.assertEqual(
+            updates_btn.tooltip_text,
+            "Open the GitHub Releases page to download the latest version",
+        )
+        self.assertEqual(
+            updates_btn.get_accessible().description,
+            "Open the GitHub Releases page in your browser to download the latest version",
+        )
+        clicked_cbs = [
+            cb for sig, cb in updates_btn.connected if sig == "clicked"
+        ]
+        self.assertEqual(len(clicked_cbs), 1)
+
+        with mock.patch.object(
+            gui.Gtk, "show_uri_on_window", return_value=True
+        ) as show_uri:
+            clicked_cbs[0](updates_btn)
+        show_uri.assert_called_once_with(
+            self.app.win,
+            "https://github.com/omar-m-h18/focus-guard/releases/latest",
+            getattr(gui.Gdk, "CURRENT_TIME", 0),
+        )
+
+        with mock.patch.object(
+            gui.Gtk, "show_uri_on_window", side_effect=RuntimeError("no handler")
+        ):
+            clicked_cbs[0](updates_btn)
+        self.assertIn("Could not open browser", self.app.feedback.label)
 
     def test_dirty_goal_state_toggles_apply_button_class_and_feedback(self):
         self.assertFalse(self.app.apply_btn.sensitive)

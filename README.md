@@ -30,28 +30,56 @@
 
 ## Install
 
-### Windows 10 / 11
+Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to the **Assets** section. Pick the file for your computer:
 
-**Installer (recommended):** Download `FocusGuard-Setup-0.2.0.exe` from [GitHub Releases](https://github.com/omar-m-h18/focus-guard/releases/latest) and run it. It installs per-user to `%LOCALAPPDATA%\Programs\Focus Guard` — no admin rights required — and offers optional desktop shortcut, CLI on `PATH`, and launch-at-sign-in tasks.
+| Your computer | Download from **Assets** |
+|---|---|
+| Windows 10 or 11 | `FocusGuard-Setup-<version>.exe` (recommended) |
+| Ubuntu, Debian, or Mint | `focus-guard_<version>_all.deb` |
+| Arch Linux / CachyOS | Build from `packaging/arch` (terminal, advanced) |
+| Other Linux distros | Use `install.sh` (terminal, advanced) |
 
-**Portable:** Download `FocusGuard-portable-win64.zip`, extract it, and launch `focus-guard-gui.exe` (or run `focus-guard.exe` from a terminal).
+### Windows 10 / 11 — easiest way
 
-The Windows app has a native PySide6 (Qt6) GUI, system tray icon, and Windows toast notifications. Running from source requires Python 3.12+ and `pip install ".[win]"`.
+1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
+2. Download **`FocusGuard-Setup-<version>.exe`** (the installer) and double-click it. No Python is needed.
+3. If Windows shows **“Windows protected your PC”**, click **More info**, then **Run anyway**. This warning appears because the app is not code-signed yet.
+4. Follow the installer. **No administrator password is required.** You can leave the optional checkboxes unticked; they add a desktop shortcut, add the `focus-guard` command-line tool to your `PATH`, and start Focus Guard automatically when you sign in to Windows.
+5. Click **Finish** — Focus Guard opens automatically. Later, open it from the **Start Menu → Focus Guard** (or the desktop shortcut if you chose one). Look for the shield icon in the system tray.
+6. Enter what you are working on (or click **Coding**, **Writing**, **Studying**, or **Terminal**) and click **Set Goal**. Closing the window hides it to the system tray; use **Quit** in the tray menu (or `Ctrl+Q`) to stop it completely.
+
+**Portable version (no installation):** From the release **Assets**, download `FocusGuard-portable-win64.zip`, right-click it and choose **Extract All**, open the extracted `focus-guard` folder, and double-click **`focus-guard-gui.exe`**. This does not add Start Menu shortcuts, `PATH`, or auto-start — and your rules and logs still stay in `%LOCALAPPDATA%\focus-guard\`.
+
+**Uninstall:** Open **Settings → Apps → Installed apps**, find **Focus Guard**, and click **Uninstall**. Your saved rules and logs remain in `%LOCALAPPDATA%\focus-guard\`; delete that folder if you also want them removed.
 
 ### Debian / Ubuntu / Mint (`.deb`)
 
-Download `focus-guard_0.2.0_all.deb` from [GitHub Releases](https://github.com/omar-m-h18/focus-guard/releases/latest) and install with `apt` (automatically installs all GTK3 and X11 dependencies):
+Focus Guard requires an **X11** desktop session (Wayland-native windows are not supported). To check on GNOME, open **Settings → About → Windowing System**; if it says Wayland, choose an **Xorg/X11** session from the login screen menu.
+
+1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
+2. Download **`focus-guard_0.2.0_all.deb`**.
+3. Open your **Downloads** folder, right-click some empty space, and choose **Open in Terminal**.
+4. Run this command and enter your password if asked. `apt` automatically installs the GTK3 and X11 dependencies:
+
+```bash
+sudo apt install ./focus-guard_0.2.0_all.deb
+```
+
+5. Launch **Focus Guard** from your app menu, or run `focus-guard-gui` (or `focus-guard`) in a terminal.
+
+<details>
+<summary>Alternative: download and install with one terminal command</summary>
 
 ```bash
 curl -LO https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_0.2.0_all.deb
 sudo apt install ./focus-guard_0.2.0_all.deb
 ```
 
-Launch from your app menu (**Focus Guard**) or run `focus-guard-gui` / `focus-guard` in a terminal.
+</details>
 
 ### Arch Linux / CachyOS (`PKGBUILD`)
 
-Build and install natively with `makepkg` (automatically resolves `pacman` dependencies):
+For Arch/CachyOS users comfortable with a terminal. Builds and installs natively, resolving `pacman` dependencies automatically (requires an X11 session):
 
 ```bash
 git clone https://github.com/omar-m-h18/focus-guard.git
@@ -59,9 +87,9 @@ cd focus-guard/packaging/arch
 FOCUS_GUARD_LOCAL=1 makepkg -si
 ```
 
-### Any Linux Distro (`install.sh`)
+### Other Linux distros (`install.sh`)
 
-Installs to `~/.local/bin` and `~/.local/share/applications` (no `sudo` required) and checks for required system tools:
+For users comfortable with a terminal. Installs to `~/.local/bin` and `~/.local/share/applications` (no `sudo` required), checks for required system tools, and prints the dependency install command if anything is missing:
 
 ```bash
 git clone https://github.com/omar-m-h18/focus-guard.git
@@ -71,39 +99,16 @@ cd focus-guard
 
 To remove later, run `./uninstall.sh` (preserves your saved rules and logs in `~/.local/state/focus-guard/`).
 
-### Run Directly from Source
+---
 
-```bash
-./launch.sh                                        # GTK3 desktop app (Linux)
-./focus-guard start --task "python terminal focus" # CLI monitor
-python3 -m focus_guard.gui --task "python coding"  # GUI (dispatches to PySide6 on Windows)
-```
+## Updating Focus Guard
 
-<details>
-<summary>Alternative: pipx / virtualenv</summary>
+Your rules and logs are stored separately from the app, so they are kept when you update.
 
-Because `gi` (PyGObject) comes from system packages, pass `--system-site-packages`:
-
-```bash
-pipx install --system-site-packages git+https://github.com/omar-m-h18/focus-guard.git
-```
-
-Or in a local editable venv:
-
-```bash
-python3 -m venv --system-site-packages .venv
-.venv/bin/pip install -e .
-```
-
-On Windows from a checkout:
-
-```powershell
-py -m venv .venv
-.venv\Scripts\pip install -e ".[win]"
-.venv\Scripts\focus-guard-gui
-```
-
-</details>
+- **Windows (installed):** Click **Updates** in Focus Guard (or open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest)) and scroll down to **Assets**. Download the newer `FocusGuard-Setup-<version>.exe` and run it — no need to uninstall the old version first. Focus Guard closes during the upgrade and reopens when it finishes.
+- **Windows (portable):** Download the newer `FocusGuard-portable-win64.zip` from **Assets**, extract it over (or instead of) the old folder, and launch `focus-guard-gui.exe`. Your rules and logs stay in `%LOCALAPPDATA%\focus-guard\`.
+- **Debian / Ubuntu / Mint:** Download the newer `focus-guard_<version>_all.deb` from **Assets**, then in your Downloads folder run `sudo apt install ./focus-guard_<version>_all.deb`. `apt` upgrades in place; reopen Focus Guard afterwards.
+- **Arch / `install.sh`:** Pull the latest repository changes, then rebuild with `FOCUS_GUARD_LOCAL=1 makepkg -si` (Arch) or re-run `./install.sh` (other distros). Reopen Focus Guard afterwards.
 
 ---
 
@@ -144,6 +149,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Flexible breaks (`2m` / `5m` / `15m`)**: Pause drift detection for a timed break with automatic resume and a gentle end-of-break notification.
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
 - **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions.
+- **Updates button**: Opens the GitHub Releases page in your browser so you can download the latest installer or `.deb`.
 - **Actionable notifications & tray**: On Linux, `Notify 0.7` alerts include **Trust this app** and **Snooze** buttons; on Windows, native toast notifications (`windows-toasts`) are used. The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
 
 ### Keyboard Shortcuts
@@ -203,7 +209,42 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 
 ---
 
-## Development & Verification
+## Development & Run from Source
+
+```bash
+# Run the desktop app / CLI directly from a checkout (Linux)
+./launch.sh
+./focus-guard start --task "python terminal focus"
+python3 -m focus_guard.gui --task "python coding"  # dispatches to PySide6 on Windows
+```
+
+<details>
+<summary>Alternative: pipx / virtualenv</summary>
+
+Because `gi` (PyGObject) comes from system packages, pass `--system-site-packages`:
+
+```bash
+pipx install --system-site-packages git+https://github.com/omar-m-h18/focus-guard.git
+```
+
+Or in a local editable venv:
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -e .
+```
+
+On Windows from a checkout:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install -e ".[win]"
+.venv\Scripts\focus-guard-gui
+```
+
+</details>
+
+### Verification
 
 ```bash
 # Linux
@@ -211,7 +252,7 @@ python3 -m py_compile focus_guard/*.py focus_guard/backends/*.py
 ./scripts/check_constraints.sh
 DISPLAY="" python3 -m unittest discover -s tests -v
 
-# Windows (PySide6 GUI tests run on windows-latest in CI)
+# Windows (PySide6 GUI tests are skipped on Linux unless PySide6 is installed)
 pip install -e ".[win]"
 python -m py_compile focus_guard/*.py focus_guard/backends/*.py
 python -m unittest discover -s tests -v
