@@ -183,6 +183,38 @@ class TestWinApp(unittest.TestCase):
         app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
         sample = {
             "win_id": "0x123",
+            "title": "Notes - Draft",
+            "cls": "Notepad",
+            "pid": 42,
+            "proc": "notepad.exe",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.assertTrue(app.trust_btn.isEnabled())
+        self.assertTrue(app.flag_btn.isEnabled())
+        self.assertIn('Trust "notepad.exe"', app.trust_btn.text())
+        self.assertIn('Flag "notepad.exe"', app.flag_btn.text())
+
+        # Trust moves app into trusted_apps and updates status to ON TASK
+        app.trust_btn.click()
+        self.assertIn("notepad.exe", app.rules.list_rules()["trusted_apps"])
+        self.assertIn("(Trusted ✓)", app.trust_btn.text())
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+
+        # Flag removes from trusted_apps and adds to flagged_apps
+        app.flag_btn.click()
+        all_rules = app.rules.list_rules()
+        self.assertNotIn("notepad.exe", all_rules["trusted_apps"])
+        self.assertIn("notepad.exe", all_rules["flagged_apps"])
+        self.assertIn("(Flagged)", app.flag_btn.text())
+        self.assertIn(app.hero_state.text(), ("OFF TASK", "DISTRACTED"))
+
+    def test_trust_browser_does_not_override_builtin_distraction(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        sample = {
+            "win_id": "0x124",
             "title": "YouTube - Funny Video",
             "cls": "Chrome_WidgetWin_1",
             "pid": 42,
@@ -192,24 +224,10 @@ class TestWinApp(unittest.TestCase):
             "idle_ms": 100,
         }
         app._on_sample(app._generation, sample)
-        self.assertTrue(app.trust_btn.isEnabled())
-        self.assertTrue(app.flag_btn.isEnabled())
-        self.assertIn('Trust "chrome.exe"', app.trust_btn.text())
-        self.assertIn('Flag "chrome.exe"', app.flag_btn.text())
-
-        # Trust moves app into trusted_apps and updates status to ON TASK
         app.trust_btn.click()
         self.assertIn("chrome.exe", app.rules.list_rules()["trusted_apps"])
-        self.assertIn("(Trusted ✓)", app.trust_btn.text())
-        self.assertEqual(app.hero_state.text(), "ON TASK")
-
-        # Flag removes from trusted_apps and adds to flagged_apps
-        app.flag_btn.click()
-        all_rules = app.rules.list_rules()
-        self.assertNotIn("chrome.exe", all_rules["trusted_apps"])
-        self.assertIn("chrome.exe", all_rules["flagged_apps"])
-        self.assertIn("(Flagged)", app.flag_btn.text())
         self.assertIn(app.hero_state.text(), ("OFF TASK", "DISTRACTED"))
+        self.assertIn("Distraction detected: youtube", app.why_label.text())
 
     def test_compact_hud_mode(self):
         app, _ = self._make_app()
@@ -260,9 +278,7 @@ class TestWinApp(unittest.TestCase):
             self.assertNotIn("slack.exe", app.rules.list_rules()["trusted_apps"])
             return int(QtWidgets.QDialog.DialogCode.Rejected)
 
-        with mock.patch.object(
-            QtWidgets.QDialog, "exec", autospec=True, side_effect=fake_rules_exec
-        ):
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_rules_exec):
             app._on_manage_rules()
 
         # Daily summary dialog: verify title and formatted summary labels
@@ -274,9 +290,7 @@ class TestWinApp(unittest.TestCase):
             self.assertIn("Focus rate", joined)
             return int(QtWidgets.QDialog.DialogCode.Rejected)
 
-        with mock.patch.object(
-            QtWidgets.QDialog, "exec", autospec=True, side_effect=fake_summary_exec
-        ):
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_summary_exec):
             app._on_show_summary()
 
     def test_system_tray_minimize_and_restore(self):

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "focus-guard"
-version = "0.1.0"
-description = "Offline, privacy-first Linux/X11 task-drift monitor"
+version = "0.2.0"
+description = "Offline, privacy-first task-drift monitor for Linux/X11 and Windows"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.12"

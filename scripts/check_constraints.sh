@@ -46,7 +46,7 @@ fi
 
 # 4. State/log live in ~/.local/state/focus-guard/ (state.json, log.jsonl)
 echo "4. Checking state/log paths..."
-if grep -r "~/.local/state/focus-guard" "$REPO_ROOT/focus_guard" | grep -q "state.json\|log.jsonl"; then
+if grep -r --include="*.py" --exclude-dir="__pycache__" "~/.local/state/focus-guard" "$REPO_ROOT/focus_guard" | grep -q "state.json\|log.jsonl"; then
     echo "✅ State/log paths found in codebase"
 else
     echo "❌ State/log paths not found in codebase!"

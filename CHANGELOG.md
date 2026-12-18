@@ -2,6 +2,21 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [0.2.0] - 2026-12-18
+
+Cross-platform Windows support on top of the 0.1.0 Linux/X11 release.
+
+### Windows Support
+- **Platform backend layer (`focus_guard/backends/`)**: Selects the Linux/X11 backend (`linux_x11.py`) or Win32 backend (`win32.py`) at runtime. The Windows backend reads the foreground window, process metadata (including UWP child-process resolution), and idle time through Win32 APIs, and uses a named-mutex single-instance lock.
+- **PySide6 Windows GUI (`focus_guard/gui_win.py`)**: Qt6 port of the GTK3 app with the same Hero status card, plain-English `"Why?"` verdicts, goal presets, trust/flag rules, breaks, Compact HUD, daily summary, and `QSystemTrayIcon` tray. Thread-safe Qt signals bridge background sampling and `windows-toasts` callbacks.
+- **Windows notifications & packaging**: Native toast notifications (`windows-toasts`) with fallback, PyInstaller bundle (`focus-guard-gui.exe` + `focus-guard.exe`), portable ZIP, and Inno Setup per-user installer with optional desktop shortcut, CLI on `PATH`, and launch-at-sign-in.
+- **Cross-platform CI & releases**: Added a `windows-latest` test job (`QT_QPA_PLATFORM=offscreen`) and Windows release artifact builds published alongside the Linux `.deb`, wheel, and sdist on GitHub Releases.
+- **Windows-safe tests and helpers**: Added Win32 backend and PySide6 GUI test suites, SIGBREAK-safe CLI tests, and cross-platform path handling.
+
+### Fixes & Cleanup
+- Fixed invalid GTK3 CSS property in stylesheet.
+- Removed unverified memory-usage claim from README.
+
 ## [0.1.0] - 2026-12-09
 
 Initial release of Focus Guard, an offline, privacy-first task-drift monitor for Linux/X11.
