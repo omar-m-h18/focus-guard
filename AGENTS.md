@@ -67,3 +67,5 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-soun
 - **GUI self-focus**: focusing the Focus Guard window itself is ignored during sampling so it does not overwrite the last external window or trigger drift.
 - **`comm` 15-byte truncation**: Linux `TASK_COMM_LEN` truncates `/proc/<pid>/comm` at 15 bytes; `proc_info()` falls back to `/proc/<pid>/cmdline` basename when `len(comm) == 15`.
 - **`libXss` reconnect**: `idle_ms()` caches the X11 display handle via `XOpenDisplay(None)` and reconnects/handles missing display cleanly without raising.
+- **Windows shell windows**: `win32.active_window()` returns `0x0` for Explorer shell/overlay surfaces (`Shell_TrayWnd`, `Progman`, `WorkerW`, `MultitaskingViewFrame`, Start/search hosts, etc.). This prevents launching Focus Guard from the Start menu, taskbar, desktop, Alt+Tab, or search from freezing `explorer.exe` as the active app; real File Explorer windows (`CabinetWClass`) still count.
+- **Win32 prototypes**: `win32.py` declares explicit `argtypes`/`restype` for `user32`/`kernel32` calls so 64-bit `HWND`/`HANDLE` values are not truncated by ctypes defaults.

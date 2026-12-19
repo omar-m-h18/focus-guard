@@ -5,6 +5,7 @@ import hashlib
 import ntpath
 import os
 import re
+from ctypes import wintypes
 
 _URL_RE = re.compile(r"https?://\S+")
 
@@ -13,12 +14,141 @@ _ERROR_ACCESS_DENIED = 5
 _ERROR_ALREADY_EXISTS = 183
 _STILL_ACTIVE = 259
 
+# Shell/overlay surfaces owned by Explorer and other Windows shell processes.
+# They are never useful as "the app the user is working in", and treating them
+# as an app makes Focus Guard report "explorer.exe" after launching from the
+# Start menu, taskbar, desktop, Alt+Tab, or search.
+_SHELL_WINDOW_CLASSES = frozenset(
+    {
+        "shell_traywnd",
+        "shell_secondarytraywnd",
+        "progman",
+        "workerw",
+        "multitaskingviewframe",
+        "foregroundstaging",
+        "xamlexplorerhostislandwindow",
+        "taskswitcherwnd",
+        "tasklistthumbnailwnd",
+    }
+)
+_SHELL_PROCESSES = frozenset(
+    {
+        "startmenuexperiencehost.exe",
+        "searchapp.exe",
+        "searchui.exe",
+        "searchhost.exe",
+        "shellexperiencehost.exe",
+        "textinputhost.exe",
+    }
+)
+
 
 class _LASTINPUTINFO(ctypes.Structure):
     _fields_ = [
         ("cbSize", ctypes.c_uint32),
         ("dwTime", ctypes.c_uint32),
     ]
+
+
+_ENUM_CHILD_PROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+)
+
+
+def is_shell_window(cls=None, proc=None):
+    """Return True for Windows shell/overlay surfaces that are not real apps."""
+    cls_l = (cls or "").strip().lower()
+    proc_l = (proc or "").strip().lower()
+    if cls_l in _SHELL_WINDOW_CLASSES:
+        return True
+    if proc_l in _SHELL_PROCESSES:
+        return True
+    # Explorer hosts some Start/search surfaces as Windows.UI.Core windows.
+    # Keep real File Explorer windows (CabinetWClass) detectable.
+    return proc_l == "explorer.exe" and cls_l.startswith("windows.ui.core.")
+
+
+def _configure_user32(user32):
+    """Declare Win32 prototypes so 64-bit handles are not truncated."""
+    try:
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPWSTR,
+            ctypes.c_int,
+        ]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetClassNameW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPWSTR,
+            ctypes.c_int,
+        ]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+        user32.GetLastInputInfo.restype = wintypes.BOOL
+        user32.EnumChildWindows.argtypes = [
+            wintypes.HWND,
+            _ENUM_CHILD_PROC,
+            wintypes.LPARAM,
+        ]
+        user32.EnumChildWindows.restype = wintypes.BOOL
+    except Exception:
+        pass
+
+
+def _configure_kernel32(kernel32):
+    """Declare Win32 prototypes so 64-bit handles are not truncated."""
+    try:
+        kernel32.CreateMutexW.argtypes = [
+            wintypes.LPVOID,
+            wintypes.BOOL,
+            wintypes.LPCWSTR,
+        ]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.GetTickCount.argtypes = []
+        kernel32.GetTickCount.restype = wintypes.DWORD
+    except Exception:
+        pass
+
+
+def _user32():
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _configure_user32(user32)
+    return user32
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _configure_kernel32(kernel32)
+    return kernel32
 
 
 def default_state_dir():
@@ -35,7 +165,7 @@ def acquire_lock(lock_path):
     Returns the mutex handle on success, or ``None`` if already held or on error.
     """
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
         digest = hashlib.sha256(
             os.path.abspath(lock_path).encode("utf-8")
         ).hexdigest()[:16]
@@ -56,7 +186,7 @@ def release_lock(lock_obj):
     if not lock_obj:
         return
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
         kernel32.CloseHandle(lock_obj)
     except Exception:
         pass
@@ -67,12 +197,12 @@ def is_pid_alive(pid):
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
         try:
-            code = ctypes.c_uint32(0)
+            code = wintypes.DWORD(0)
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
             return code.value == _STILL_ACTIVE
@@ -87,12 +217,12 @@ def proc_info(pid):
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return None, None
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return None, None
         try:
-            size = ctypes.c_uint32(1024)
+            size = wintypes.DWORD(1024)
             buf = ctypes.create_unicode_buffer(size.value)
             ok = kernel32.QueryFullProcessImageNameW(
                 handle, 0, buf, ctypes.byref(size)
@@ -109,12 +239,9 @@ def proc_info(pid):
 def _resolve_uwp_child_proc(user32, hwnd, host_pid):
     """Find the underlying UWP app (pid, proc) hosted by ApplicationFrameHost."""
     result = [None, None]
-    enum_cb_type = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
-        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
-    )
 
     def _callback(child_hwnd, _lparam):
-        child_pid = ctypes.c_uint32(0)
+        child_pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(child_hwnd, ctypes.byref(child_pid))
         cpid = int(child_pid.value)
         if cpid and cpid != host_pid:
@@ -125,7 +252,7 @@ def _resolve_uwp_child_proc(user32, hwnd, host_pid):
                 return 0
         return 1
 
-    cb = enum_cb_type(_callback)
+    cb = _ENUM_CHILD_PROC(_callback)
     user32.EnumChildWindows(hwnd, cb, 0)
     return result[0], result[1]
 
@@ -133,7 +260,7 @@ def _resolve_uwp_child_proc(user32, hwnd, host_pid):
 def active_window():
     """Return (wid_hex, props) for the foreground window on Windows."""
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32 = _user32()
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return "0x0", {}
@@ -151,7 +278,11 @@ def active_window():
         cls_len = user32.GetClassNameW(hwnd, cls_buf, 256)
         cls = cls_buf.value[:cls_len] if cls_len > 0 else None
 
-        pid_val = ctypes.c_uint32(0)
+        # Taskbar/desktop/Alt+Tab surfaces must not become the "active app".
+        if is_shell_window(cls, None):
+            return "0x0", {}
+
+        pid_val = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
         pid = int(pid_val.value) if pid_val.value else None
 
@@ -160,6 +291,10 @@ def active_window():
             uwp_pid, uwp_proc = _resolve_uwp_child_proc(user32, hwnd, pid)
             if uwp_proc:
                 pid, proc = uwp_pid, uwp_proc
+
+        # Start/search/notification hosts are shell surfaces too.
+        if is_shell_window(cls, proc):
+            return "0x0", {}
 
         return wid_hex, {
             "title": title,
@@ -187,7 +322,7 @@ def has_active_window(sample):
 def register_restart():
     """Register this process for restart by the Windows Restart Manager."""
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _kernel32()
         fn = kernel32.RegisterApplicationRestart
         fn.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
         fn.restype = ctypes.c_long
@@ -199,8 +334,8 @@ def register_restart():
 def idle_ms():
     """Milliseconds since last user input on Windows, or None if unavailable."""
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32 = _user32()
+        kernel32 = _kernel32()
         lii = _LASTINPUTINFO(cbSize=8)
         if not user32.GetLastInputInfo(ctypes.byref(lii)):
             return None

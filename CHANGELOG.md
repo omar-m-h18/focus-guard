@@ -11,6 +11,9 @@ All notable changes to **Focus Guard** are documented in this file.
 - Plain-language install instructions and an **Updating Focus Guard** section in README and release notes.
 - AUR packaging metadata (`.SRCINFO` and release tarball checksum) and WinGet manifests for `v0.2.0`.
 
+### Fixed
+- **Windows foreground detection** no longer reports `explorer.exe` after launching Focus Guard from the Start menu, taskbar, desktop, Alt+Tab, or search. Explorer shell/overlay windows are ignored, real File Explorer windows remain detectable, and Win32 calls now declare explicit 64-bit-safe `argtypes`/`restype` prototypes.
+
 ### Changed
 - Desktop GUI sound alerts default to on (`--no-sound` mutes them); CLI `start` defaults remain notify/sound off. The OS notification is now the fallback when the nudge card is disabled or cannot be shown.
 - Linux `Notify 0.7` drift notifications use the `focus-guard` app icon instead of the generic `appointment-soon` icon.

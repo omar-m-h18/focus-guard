@@ -375,5 +375,153 @@ class TestCollectAndWindowHelpers(unittest.TestCase):
         self.assertIsNone(err_sample["win_id"])
 
 
+class TestActiveWindowShellFiltering(unittest.TestCase):
+    def _run_active_window(
+        self,
+        *,
+        hwnd=0x1234,
+        title="Google Keep - Google Chrome",
+        cls="Chrome_WidgetWin_1",
+        pid=4321,
+        proc_path=r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        enum_children=None,
+    ):
+        user32 = mock.MagicMock()
+        kernel32 = mock.MagicMock()
+        user32.GetForegroundWindow.return_value = hwnd
+        user32.GetWindowTextLengthW.return_value = len(title)
+
+        def get_text(_hwnd, buf, _size):
+            buf.value = title
+            return len(title)
+
+        def get_class(_hwnd, buf, _size):
+            buf.value = cls
+            return len(cls)
+
+        def get_pid(window, pid_ref):
+            pid_ref._obj.value = pid
+            return 1
+
+        user32.GetWindowTextW.side_effect = get_text
+        user32.GetClassNameW.side_effect = get_class
+        user32.GetWindowThreadProcessId.side_effect = get_pid
+        if enum_children is not None:
+            user32.EnumChildWindows.side_effect = enum_children
+
+        kernel32.OpenProcess.return_value = 99
+
+        def query(_handle, _flags, buf, _size):
+            buf.value = proc_path
+            return 1
+
+        kernel32.QueryFullProcessImageNameW.side_effect = query
+
+        def fake_windll(name, **_kwargs):
+            return user32 if name == "user32" else kernel32
+
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", side_effect=fake_windll, create=True
+        ):
+            result = win32.active_window()
+        return result, user32, kernel32
+
+    def test_shell_classes_are_rejected_before_process_lookup(self):
+        for cls in (
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "Progman",
+            "WorkerW",
+            "MultitaskingViewFrame",
+            "ForegroundStaging",
+            "XamlExplorerHostIslandWindow",
+            "TaskSwitcherWnd",
+        ):
+            with self.subTest(cls=cls):
+                (wid, props), _user32, kernel32 = self._run_active_window(
+                    cls=cls, proc_path=r"C:\Windows\explorer.exe"
+                )
+                self.assertEqual(wid, "0x0")
+                self.assertEqual(props, {})
+                kernel32.OpenProcess.assert_not_called()
+
+    def test_shell_processes_are_rejected_after_process_lookup(self):
+        for proc_path in (
+            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe",
+            r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe",
+            r"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe",
+            r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe",
+        ):
+            with self.subTest(proc_path=proc_path):
+                (wid, props), _user32, kernel32 = self._run_active_window(
+                    cls="Windows.UI.Core.CoreWindow", proc_path=proc_path
+                )
+                self.assertEqual(wid, "0x0")
+                self.assertEqual(props, {})
+                kernel32.OpenProcess.assert_called_once()
+
+    def test_real_app_and_file_explorer_are_kept(self):
+        (wid, props), _user32, _kernel32 = self._run_active_window()
+        self.assertEqual(wid, "0x1234")
+        self.assertEqual(props["proc"], "chrome.exe")
+        self.assertEqual(props["cls"], "Chrome_WidgetWin_1")
+
+        (wid, props), _user32, _kernel32 = self._run_active_window(
+            cls="CabinetWClass",
+            proc_path=r"C:\Windows\explorer.exe",
+            title="Downloads",
+        )
+        self.assertEqual(wid, "0x1234")
+        self.assertEqual(props["proc"], "explorer.exe")
+        self.assertEqual(props["cls"], "CabinetWClass")
+
+    def test_uwp_child_process_still_resolves(self):
+        host_pid = 500
+        child_pid = 777
+
+        def get_pid(window, pid_ref):
+            pid_ref._obj.value = child_pid if window == 0x5555 else host_pid
+            return 1
+
+        def enum_children(_hwnd, callback, lparam):
+            callback(0x5555, lparam)
+            return 1
+
+        user32 = mock.MagicMock()
+        kernel32 = mock.MagicMock()
+        user32.GetForegroundWindow.return_value = 0x1234
+        user32.GetWindowTextLengthW.return_value = len("Calculator")
+        user32.GetWindowTextW.side_effect = lambda _h, buf, _n: (
+            setattr(buf, "value", "Calculator") or 10
+        )
+        user32.GetClassNameW.side_effect = lambda _h, buf, _n: (
+            setattr(buf, "value", "ApplicationFrameWindow") or 21
+        )
+        user32.GetWindowThreadProcessId.side_effect = get_pid
+        user32.EnumChildWindows.side_effect = enum_children
+        kernel32.OpenProcess.side_effect = lambda _access, _inherit, pid: 1000 + pid
+
+        def query(handle, _flags, buf, _size):
+            if handle == 1000 + child_pid:
+                buf.value = r"C:\Program Files\WindowsApps\Calculator.exe"
+            else:
+                buf.value = r"C:\Windows\System32\ApplicationFrameHost.exe"
+            return 1
+
+        kernel32.QueryFullProcessImageNameW.side_effect = query
+
+        def fake_windll(name, **_kwargs):
+            return user32 if name == "user32" else kernel32
+
+        with mock.patch.object(
+            win32.ctypes, "WinDLL", side_effect=fake_windll, create=True
+        ):
+            wid, props = win32.active_window()
+
+        self.assertEqual(wid, "0x1234")
+        self.assertEqual(props["pid"], child_pid)
+        self.assertEqual(props["proc"], "Calculator.exe")
+
+
 if __name__ == "__main__":
     unittest.main()
