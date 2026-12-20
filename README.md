@@ -84,12 +84,12 @@ Open the [latest release page](https://github.com/omar-m-h18/focus-guard/release
 Focus Guard requires an **X11** desktop session (Wayland-native windows are not supported). To check on GNOME, open **Settings → About → Windowing System**; if it says Wayland, choose an **Xorg/X11** session from the login screen menu.
 
 1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
-2. Download **`focus-guard_0.3.0_all.deb`**.
+2. Download **`focus-guard_0.3.1_all.deb`**.
 3. Open your **Downloads** folder, right-click some empty space, and choose **Open in Terminal**.
 4. Run this command and enter your password if asked. `apt` automatically installs the GTK3 and X11 dependencies:
 
 ```bash
-sudo apt install ./focus-guard_0.3.0_all.deb
+sudo apt install ./focus-guard_0.3.1_all.deb
 ```
 
 5. Launch **Focus Guard** from your app menu, or run `focus-guard-gui` (or `focus-guard`) in a terminal.
@@ -98,8 +98,8 @@ sudo apt install ./focus-guard_0.3.0_all.deb
 <summary>Alternative: download and install with one terminal command</summary>
 
 ```bash
-curl -LO https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_0.3.0_all.deb
-sudo apt install ./focus-guard_0.3.0_all.deb
+curl -LO https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_0.3.1_all.deb
+sudo apt install ./focus-guard_0.3.1_all.deb
 ```
 
 </details>

@@ -2,7 +2,7 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
-## [0.3.0] - 2026-12-20
+## [0.3.1] - 2026-12-20
 
 ### Added
 - **Drift nudge card** on Linux (GTK3) and Windows (Qt6): an always-on-top, non-focus-stealing card appears on confirmed drift with the off-task duration, app/site label, reason, goal, and **Back to task / Trust this app / Take a Xm break** actions. It hides on recovery, pause, break, idle, self-focus, and shutdown, and re-shows on repeat alerts with a **Show nudge card** Settings toggle. Shared copy and episode state live in `focus_guard/nudge.py` (`nudge_gtk.py` / `nudge_qt.py`).
