@@ -18,6 +18,27 @@
 
 ---
 
+## See it
+
+Focus Guard runs natively on **Windows 10/11** (Qt6) and **Linux/X11** (GTK3).
+
+<table>
+  <tr>
+    <td width="33%"><img src="assets/screenshots/hero.png" alt="Focus Guard hero card showing ON TASK with the goal 'python code terminal' and Why: Matched goal keyword 'code'"></td>
+    <td width="33%"><img src="assets/screenshots/nudge-card.png" alt="Focus Guard drift nudge card over a neutral desktop showing youtube.com in firefox and three actions: Back to task, Trust this app, Take a 5m break"></td>
+    <td width="33%"><img src="assets/screenshots/compact-hud.png" alt="Focus Guard in compact HUD mode showing only the goal row and status card"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Hero status card on task</em></td>
+    <td align="center"><em>Drift nudge card over the desktop</em></td>
+    <td align="center"><em>Compact HUD (<code>Ctrl+M</code>)</em></td>
+  </tr>
+</table>
+
+![Animated demo: the drift nudge card appears in the top-right of a neutral desktop, then disappears after choosing Back to task.](assets/screenshots/nudge-flow.gif)
+
+---
+
 ## Why Focus Guard?
 
 - **100% offline by design**: Zero `socket`, `urllib`, `http`, or `requests` imports anywhere in the codebase (enforced by CI). Window titles, process names, working directories, and logs never leave `~/.local/state/focus-guard/` on Linux (or `%LOCALAPPDATA%\focus-guard\` on Windows).
@@ -25,6 +46,12 @@
 - **Explainable `"Why?"` verdicts**: Every sample explains *why* you are on-task or off-task (matched goal keyword, app alias, built-in distraction, or custom rule) instead of showing an opaque score.
 
 > **Requirements:** On Linux, an active **X11** session (`DISPLAY=:0.0`); Wayland-native windows are not supported. On Windows, **Windows 10/11** (x64).
+
+---
+
+## Privacy
+
+No account, no telemetry, no network code. Window titles, app names, rules, and logs stay in `~/.local/state/focus-guard/` on Linux or `%LOCALAPPDATA%\focus-guard\` on Windows. The Updates button only opens your browser.
 
 ---
 
@@ -203,6 +230,10 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | `focus_guard/nudge.py` | UI-agnostic drift nudge copy (card + toast), app/site labels, and episode state |
 | `focus_guard/nudge_gtk.py` | GTK3 always-on-top drift nudge card (Linux) |
 | `focus_guard/nudge_qt.py` | Qt6/PySide6 always-on-top drift nudge card (Windows) |
+| `focus_guard/icons.py` | Cross-platform runtime lookup for the shield icon family |
+| `assets/icons/` | State-badge SVGs packaged into Linux icon themes and the Windows bundle |
+| `assets/screenshots/` | README/landing page captures and nudge-flow demo GIF |
+| `site/index.html` | Static product/AEO landing page draft with JSON-LD (hosting decided separately) |
 | `focus_guard/cli.py` | CLI (`start`, `status`, `log`, `summary`, `rules`) |
 | `focus_guard/gui.py` | GTK3 desktop window (Linux), Compact HUD, dialogs, nudge card, and system tray; dispatches to `gui_win` on Windows |
 | `focus_guard/gui_win.py` | PySide6 (Qt6) desktop window (Windows), tray, nudge card, and toast integration |

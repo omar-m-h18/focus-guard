@@ -19,7 +19,7 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from . import signals, state, summary
+from . import icons, signals, state, summary
 from .matcher import Task
 from .monitor import Monitor
 from .notifier import bell, notify_actionable
@@ -42,10 +42,7 @@ _BADGE_STYLES = {
     "fg-grace": "background-color: #f2cc60; color: #1f2328;",
     "fg-strayed": "background-color: #cf222e; color: #ffffff;",
     "fg-paused": "background-color: rgba(128, 128, 128, 0.16); color: palette(window-text);",
-    "fg-snoozed": (
-        "background-color: rgba(9, 105, 218, 0.16); color: #0969da;"
-        " border: 1px solid rgba(9, 105, 218, 0.35);"
-    ),
+    "fg-snoozed": "background-color: #0969da; color: #ffffff;",
 }
 
 _GRACE_BAR_COLORS = {
@@ -83,7 +80,42 @@ QLabel#fgAlertBanner {
     border-radius: 6px;
     font-weight: 600;
 }
+QPushButton[fgActive="true"] {
+    background-color: palette(highlight);
+    color: palette(highlighted-text);
+    border: 1px solid palette(highlight);
+    font-weight: 600;
+}
 """
+
+
+def _set_accessible(widget, name=None, description=None):
+    """Set Qt accessible name and/or description when supported."""
+    try:
+        if name is not None:
+            widget.setAccessibleName(name)
+        if description is not None:
+            widget.setAccessibleDescription(description)
+    except Exception:
+        pass
+
+
+_BRAND_ICON_CACHE = {}
+
+
+def _load_brand_icon(path):
+    """Load and cache a QIcon from *path*, returning None when unavailable."""
+    if not path:
+        return None
+    if path not in _BRAND_ICON_CACHE:
+        try:
+            icon = QtGui.QIcon(path)
+        except Exception:
+            icon = None
+        _BRAND_ICON_CACHE[path] = (
+            icon if icon is not None and not icon.isNull() else None
+        )
+    return _BRAND_ICON_CACHE.get(path)
 
 
 class _SignalBridge(QtCore.QObject):
@@ -183,8 +215,14 @@ class WinApp:
 
         self.win = _MainWindow(self)
         self.win.setStyleSheet(_WINDOW_QSS)
-        self.win.setWindowIcon(self._std_icon(QtWidgets.QStyle.StandardPixmap.SP_ComputerIcon))
+        _set_accessible(self.win, name="Focus Guard")
+        base_icon = _load_brand_icon(icons.base_icon_path())
+        self.win.setWindowIcon(
+            base_icon
+            or self._std_icon(QtWidgets.QStyle.StandardPixmap.SP_ComputerIcon)
+        )
         self.win.resize(640, 420)
+        self.win.setMinimumSize(640, 440)
         self._set_title_state("Ready")
 
         root = QtWidgets.QVBoxLayout(self.win)
@@ -203,17 +241,31 @@ class WinApp:
             "Describe your current goal in plain English. "
             "Press Enter to apply, or Escape to revert (Ctrl+L to focus)."
         )
+        _set_accessible(
+            self.task_entry,
+            name="Current goal",
+            description="Enter keywords or a plain-English description of your goal",
+        )
         goal_lbl.setBuddy(self.task_entry)
         self.task_entry.returnPressed.connect(self._apply_task)
         self.task_entry.textChanged.connect(self._sync_goal_dirty_state)
 
         self.apply_btn = QtWidgets.QPushButton("Set Goal")
         self.apply_btn.setToolTip("Apply the goal and reset focus drift detection (Enter)")
+        _set_accessible(
+            self.apply_btn,
+            description="Apply the entered goal and reset drift detection",
+        )
         self.apply_btn.clicked.connect(self._apply_task)
 
         self.compact_btn = QtWidgets.QPushButton("Compact")
         self.compact_btn.setCheckable(True)
         self.compact_btn.setToolTip("Toggle compact corner HUD mode (Ctrl+M)")
+        _set_accessible(
+            self.compact_btn,
+            name="Compact mode",
+            description="Hide secondary rows for a compact corner HUD",
+        )
         self.compact_btn.toggled.connect(self._on_compact_toggled)
 
         goal_row.addWidget(goal_lbl)
@@ -238,6 +290,7 @@ class WinApp:
         self.hero_state.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        _set_accessible(self.hero_state, name="Current focus status")
         self._set_hero_style("fg-paused")
         self.status = self.hero_state
         hero_header.addWidget(self.hero_icon)
@@ -248,6 +301,11 @@ class WinApp:
         self.grace_bar = QtWidgets.QProgressBar()
         self.grace_bar.setRange(0, 100)
         self.grace_bar.setTextVisible(True)
+        _set_accessible(
+            self.grace_bar,
+            name="Grace countdown",
+            description="Seconds off task before a drift alert fires",
+        )
         self.grace_bar.hide()
         self._set_grace_bar_style("fg-grace-bar")
         hero_layout.addWidget(self.grace_bar)
@@ -258,6 +316,7 @@ class WinApp:
         self.alert_banner.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        _set_accessible(self.alert_banner, name="Drift alert banner")
         self.alert_banner.hide()
         hero_layout.addWidget(self.alert_banner)
 
@@ -267,6 +326,7 @@ class WinApp:
         self.why_label.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        _set_accessible(self.why_label, name="Focus explanation")
         hero_layout.addWidget(self.why_label)
 
         self.window_label = QtWidgets.QLabel(self._last_window_text)
@@ -274,12 +334,14 @@ class WinApp:
         self.window_label.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        _set_accessible(self.window_label, name="Active window")
         hero_layout.addWidget(self.window_label)
 
         self.session_label = QtWidgets.QLabel(
             format_session_text(self._focused_sec, self._off_sec, self._alert_count)
         )
         self.session_label.setObjectName("fgMeta")
+        _set_accessible(self.session_label, name="Session summary")
         hero_layout.addWidget(self.session_label)
         root.addWidget(hero_frame)
 
@@ -291,12 +353,21 @@ class WinApp:
         self.pause_btn.setToolTip(
             "Pause or resume window sampling and drift detection (Ctrl+P)"
         )
+        _set_accessible(
+            self.pause_btn,
+            name="Pause or resume monitoring",
+            description="Toggle pausing and resuming window monitoring",
+        )
         self.pause_btn.toggled.connect(self._on_pause_toggled)
         ctrl_row.addWidget(self.pause_btn)
 
         self.snooze_btn = QtWidgets.QPushButton("Break 5m")
         self.snooze_btn.setToolTip(
             "Pause monitoring for a break with automatic resume (Ctrl+B)"
+        )
+        _set_accessible(
+            self.snooze_btn,
+            description="Start or end a timed auto-resuming break",
         )
         self.snooze_btn.clicked.connect(self._on_snooze_clicked)
         ctrl_row.addWidget(self.snooze_btn)
@@ -309,6 +380,11 @@ class WinApp:
                 default_snooze_idx = i
         self.snooze_combo.setCurrentIndex(default_snooze_idx)
         self.snooze_combo.setToolTip("Break duration")
+        _set_accessible(
+            self.snooze_combo,
+            name="Break duration",
+            description="Choose break duration before auto-resume",
+        )
         self.snooze_combo.currentIndexChanged.connect(self._on_snooze_duration_changed)
         ctrl_row.addWidget(self.snooze_combo)
 
@@ -319,11 +395,18 @@ class WinApp:
 
         self.trust_btn = QtWidgets.QPushButton("Trust this app")
         self.trust_btn.setToolTip("Always treat the active application as on-task")
+        _set_accessible(
+            self.trust_btn, description="Trust the currently active application"
+        )
         self.trust_btn.clicked.connect(lambda: self._on_trust_app())
         ctrl_row.addWidget(self.trust_btn)
 
         self.flag_btn = QtWidgets.QPushButton("Flag as distraction")
         self.flag_btn.setToolTip("Always treat the active application as a distraction")
+        _set_accessible(
+            self.flag_btn,
+            description="Flag the currently active application as a distraction",
+        )
         self.flag_btn.clicked.connect(self._on_flag_app)
         ctrl_row.addWidget(self.flag_btn)
         ctrl_row.addStretch(1)
@@ -336,19 +419,31 @@ class WinApp:
         fb_row.setContentsMargins(0, 0, 0, 0)
         fb_row.setSpacing(8)
 
-        summary_btn = QtWidgets.QPushButton("Daily summary…")
-        summary_btn.setToolTip("View today's and 7-day focus summary")
-        summary_btn.clicked.connect(self._on_show_summary)
-        fb_row.addWidget(summary_btn)
+        self.summary_btn = QtWidgets.QPushButton("Daily summary…")
+        self.summary_btn.setToolTip("View today's and 7-day focus summary")
+        _set_accessible(
+            self.summary_btn,
+            description="Open dialog showing focus summary from activity logs",
+        )
+        self.summary_btn.clicked.connect(self._on_show_summary)
+        fb_row.addWidget(self.summary_btn)
 
-        manage_btn = QtWidgets.QPushButton("Manage rules…")
-        manage_btn.setToolTip("View and remove saved trusted or flagged rules")
-        manage_btn.clicked.connect(self._on_manage_rules)
-        fb_row.addWidget(manage_btn)
+        self.manage_btn = QtWidgets.QPushButton("Manage rules…")
+        self.manage_btn.setToolTip("View and remove saved trusted or flagged rules")
+        _set_accessible(
+            self.manage_btn,
+            description="Open dialog to manage saved app and keyword rules",
+        )
+        self.manage_btn.clicked.connect(self._on_manage_rules)
+        fb_row.addWidget(self.manage_btn)
 
         self.updates_btn = QtWidgets.QPushButton("Updates")
         self.updates_btn.setToolTip(
             "Open the GitHub Releases page to download the latest version"
+        )
+        _set_accessible(
+            self.updates_btn,
+            description="Open the GitHub Releases page in your browser to download the latest version",
         )
         self.updates_btn.clicked.connect(self._on_open_updates)
         fb_row.addWidget(self.updates_btn)
@@ -357,6 +452,11 @@ class WinApp:
         self.settings_btn = QtWidgets.QPushButton("Settings")
         self.settings_btn.setToolTip(
             "Configure notifications, alert sound, and nudge delay"
+        )
+        _set_accessible(
+            self.settings_btn,
+            name="Settings",
+            description="Open settings for notifications, sound, and nudge delay",
         )
         settings_menu = QtWidgets.QMenu(self.settings_btn)
         settings_container = QtWidgets.QWidget(settings_menu)
@@ -367,6 +467,10 @@ class WinApp:
         self.notify_chk = QtWidgets.QCheckBox("Notifications")
         self.notify_chk.setChecked(self.notify_enabled)
         self.notify_chk.setToolTip("Show desktop notifications when straying from task")
+        _set_accessible(
+            self.notify_chk,
+            description="Enable or disable desktop notifications for drift alerts",
+        )
         self.notify_chk.toggled.connect(self._on_notify_toggled)
         pop_layout.addWidget(self.notify_chk)
 
@@ -375,12 +479,20 @@ class WinApp:
         self.nudge_chk.setToolTip(
             "Show an always-on-top Focus Guard card when straying from task"
         )
+        _set_accessible(
+            self.nudge_chk,
+            description="Enable or disable the on-screen drift nudge card",
+        )
         self.nudge_chk.toggled.connect(self._on_nudge_toggled)
         pop_layout.addWidget(self.nudge_chk)
 
         self.sound_chk = QtWidgets.QCheckBox("Sound")
         self.sound_chk.setChecked(self.sound)
         self.sound_chk.setToolTip("Play alert bell sound when straying from task")
+        _set_accessible(
+            self.sound_chk,
+            description="Enable or disable sound bell for drift alerts",
+        )
         self.sound_chk.toggled.connect(self._on_sound_toggled)
         pop_layout.addWidget(self.sound_chk)
 
@@ -396,6 +508,11 @@ class WinApp:
         )
         self.grace_combo.setCurrentIndex(closest_idx)
         self.grace_combo.setToolTip("Seconds off-task before alerting")
+        _set_accessible(
+            self.grace_combo,
+            name="Alert delay",
+            description="Select seconds off-task before alerting",
+        )
         self.grace_combo.currentIndexChanged.connect(self._on_grace_changed)
         delay_row.addWidget(grace_lbl)
         delay_row.addWidget(self.grace_combo)
@@ -416,13 +533,16 @@ class WinApp:
         preset_lbl = QtWidgets.QLabel("Quick start:")
         preset_lbl.setObjectName("fgMuted")
         preset_row.addWidget(preset_lbl)
+        self.preset_buttons = []
         for label, goal in GOAL_PRESETS:
             btn = QtWidgets.QPushButton(label)
             btn.setToolTip(f"Set goal to: {goal}")
             btn.clicked.connect(lambda _checked=False, g=goal: self._apply_preset(g))
             preset_row.addWidget(btn)
+            self.preset_buttons.append((label, goal, btn))
         preset_row.addStretch(1)
         root.addWidget(self.preset_widget)
+        self._update_preset_state()
 
         # Feedback label
         initial_feedback = (
@@ -435,6 +555,7 @@ class WinApp:
         self.feedback.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        _set_accessible(self.feedback, name="Task feedback")
         root.addWidget(self.feedback)
         self._sync_goal_dirty_state()
 
@@ -448,6 +569,11 @@ class WinApp:
         self.expander_btn.setCheckable(True)
         self.expander_btn.setFlat(True)
         self.expander_btn.setStyleSheet("text-align: left; font-weight: 500;")
+        _set_accessible(
+            self.expander_btn,
+            name="Recent activity",
+            description="Expand or collapse recent window activity log",
+        )
         self.expander_btn.toggled.connect(self._on_expander_toggled)
         exp_layout.addWidget(self.expander_btn)
 
@@ -459,23 +585,57 @@ class WinApp:
         self.text = QtWidgets.QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setMinimumHeight(140)
+        _set_accessible(
+            self.text,
+            name="Recent activity log",
+            description="Scrollable log of sampled windows and focus explanations",
+        )
         mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
         self.text.setFont(mono)
         act_layout.addWidget(self.text, 1)
 
         clear_row = QtWidgets.QHBoxLayout()
         clear_row.addStretch(1)
-        clear_btn = QtWidgets.QPushButton("Clear history")
-        clear_btn.setToolTip(
+        self.clear_btn = QtWidgets.QPushButton("Clear history")
+        self.clear_btn.setToolTip(
             "Clear the activity log without resetting drift detection"
         )
-        clear_btn.clicked.connect(self._clear_history)
-        clear_row.addWidget(clear_btn)
+        _set_accessible(
+            self.clear_btn,
+            description="Clear the displayed activity log without resetting drift state",
+        )
+        self.clear_btn.clicked.connect(self._clear_history)
+        clear_row.addWidget(self.clear_btn)
         act_layout.addLayout(clear_row)
 
         self.activity_panel.hide()
         exp_layout.addWidget(self.activity_panel, 1)
         root.addWidget(self.expander_widget, 1)
+
+        tab_chain = [
+            self.task_entry,
+            self.apply_btn,
+            self.compact_btn,
+        ]
+        tab_chain.extend(btn for _label, _goal, btn in self.preset_buttons)
+        tab_chain.extend(
+            [
+                self.pause_btn,
+                self.snooze_btn,
+                self.snooze_combo,
+                self.trust_btn,
+                self.flag_btn,
+                self.summary_btn,
+                self.manage_btn,
+                self.updates_btn,
+                self.settings_btn,
+                self.expander_btn,
+                self.text,
+                self.clear_btn,
+            ]
+        )
+        for before, after in zip(tab_chain, tab_chain[1:]):
+            QtWidgets.QWidget.setTabOrder(before, after)
 
         # Keyboard shortcuts
         self._shortcuts = []
@@ -578,6 +738,9 @@ class WinApp:
         return self.win.style().standardIcon(sp)
 
     def _icon_for_style(self, badge_cls):
+        state_icon = _load_brand_icon(icons.state_icon_path(badge_cls))
+        if state_icon is not None:
+            return state_icon
         sp_map = {
             "fg-on": QtWidgets.QStyle.StandardPixmap.SP_DialogApplyButton,
             "fg-grace": QtWidgets.QStyle.StandardPixmap.SP_MessageBoxWarning,
@@ -1061,6 +1224,31 @@ class WinApp:
             if self.feedback.text().startswith("Unapplied goal edit"):
                 self.feedback.setText("")
 
+    def _update_preset_state(self):
+        """Highlight the preset matching the current applied goal, if any."""
+        current = (self.task_keywords or "").strip()
+        for label, goal, btn in getattr(self, "preset_buttons", ()):
+            active = current == goal.strip()
+            btn.setProperty("fgActive", "true" if active else "false")
+            style = btn.style()
+            if style is not None:
+                style.unpolish(btn)
+                style.polish(btn)
+            btn.setToolTip(
+                f"Current goal preset: {goal}"
+                if active
+                else f"Set goal to: {goal}"
+            )
+            _set_accessible(
+                btn,
+                name=f"Preset: {label}",
+                description=(
+                    f"Current goal preset: {goal}"
+                    if active
+                    else f"Set goal to: {goal}"
+                ),
+            )
+
     def _apply_preset(self, goal):
         self.task_entry.setText(goal)
         self._apply_task()
@@ -1076,6 +1264,7 @@ class WinApp:
         self._generation += 1
         self._last_eval_ts = None
         self._sync_goal_dirty_state()
+        self._update_preset_state()
         self.feedback.setText(f"Task updated: {text}")
         if self._paused:
             self._apply_visual_state(

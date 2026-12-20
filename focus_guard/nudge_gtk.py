@@ -1,5 +1,7 @@
 """GTK3 drift nudge card for Focus Guard."""
 
+from . import icons
+
 NUDGE_WIDTH = 420
 NUDGE_MARGIN = 16
 
@@ -50,6 +52,14 @@ class NudgeWindow:
         win = gtk.Window()
         self._win = win
         win.set_title("Focus Guard — Drift nudge")
+        base_icon = icons.base_icon_path()
+        if base_icon:
+            setter = getattr(win, "set_icon_from_file", None)
+            if callable(setter):
+                try:
+                    setter(base_icon)
+                except Exception:
+                    pass
         for setter, value in (
             ("set_decorated", False),
             ("set_resizable", False),
@@ -77,9 +87,21 @@ class NudgeWindow:
         win.add(outer)
 
         header_row = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
-        self._icon = gtk.Image.new_from_icon_name(
-            "dialog-warning", gtk.IconSize.LARGE_TOOLBAR
-        )
+        base_icon = icons.base_icon_path()
+        new_from_file = getattr(gtk.Image, "new_from_file", None)
+        if base_icon and callable(new_from_file):
+            try:
+                self._icon = new_from_file(base_icon)
+                if hasattr(self._icon, "set_pixel_size"):
+                    self._icon.set_pixel_size(24)
+            except Exception:
+                self._icon = gtk.Image.new_from_icon_name(
+                    "dialog-warning", gtk.IconSize.LARGE_TOOLBAR
+                )
+        else:
+            self._icon = gtk.Image.new_from_icon_name(
+                "dialog-warning", gtk.IconSize.LARGE_TOOLBAR
+            )
         header_row.pack_start(self._icon, False, False, 0)
         self._header = gtk.Label(label="")
         self._header.set_xalign(0.0)

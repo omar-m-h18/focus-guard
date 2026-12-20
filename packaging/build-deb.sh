@@ -63,14 +63,17 @@ sed -e 's|^Exec=.*|Exec=/usr/bin/focus-guard-gui|' \
     -e 's|^Icon=.*|Icon=focus-guard|' \
     "$REPO_ROOT/focus-guard.desktop" > "$STAGE_DIR/usr/share/applications/focus-guard.desktop"
 
-# Install SVG icon
+# Install SVG icon family (base shield + state badges)
 cp "$REPO_ROOT/assets/focus-guard.svg" "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/focus-guard.svg"
+if [ -d "$REPO_ROOT/assets/icons" ]; then
+    cp "$REPO_ROOT"/assets/icons/*.svg "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/"
+fi
 
 # Set standard file permissions
 find "$STAGE_DIR/usr" -type d -exec chmod 0755 {} +
 find "$STAGE_DIR/usr/lib/python3/dist-packages/focus_guard" -type f -name '*.py' -exec chmod 0644 {} +
 chmod 0644 "$STAGE_DIR/usr/share/applications/focus-guard.desktop"
-chmod 0644 "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/focus-guard.svg"
+chmod 0644 "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/"*.svg
 
 # Compute Installed-Size in KiB
 INSTALLED_SIZE="$(du -sk "$STAGE_DIR/usr" | awk '{print $1}')"

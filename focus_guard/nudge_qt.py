@@ -2,6 +2,8 @@
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from . import icons
+
 NUDGE_WIDTH = 420
 NUDGE_MARGIN = 16
 
@@ -51,6 +53,7 @@ class NudgeWindow(QtWidgets.QWidget):
         self.setObjectName("fgNudge")
         self.setStyleSheet(_NUDGE_QSS)
         self.setFixedWidth(NUDGE_WIDTH)
+        self.setAccessibleName("Drift nudge card")
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -59,15 +62,22 @@ class NudgeWindow(QtWidgets.QWidget):
         header_row = QtWidgets.QHBoxLayout()
         header_row.setSpacing(8)
         self._icon = QtWidgets.QLabel()
-        self._icon.setPixmap(
-            self.style()
-            .standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MessageBoxWarning)
-            .pixmap(24, 24)
-        )
+        shield_path = icons.base_icon_path()
+        shield_icon = QtGui.QIcon(shield_path) if shield_path else QtGui.QIcon()
+        if not shield_icon.isNull():
+            self.setWindowIcon(shield_icon)
+            self._icon.setPixmap(shield_icon.pixmap(24, 24))
+        else:
+            self._icon.setPixmap(
+                self.style()
+                .standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MessageBoxWarning)
+                .pixmap(24, 24)
+            )
         header_row.addWidget(self._icon)
         self._header = QtWidgets.QLabel("")
         self._header.setObjectName("fgNudgeHeader")
         self._header.setWordWrap(True)
+        self._header.setAccessibleName("Drift status")
         header_row.addWidget(self._header, 1)
         layout.addLayout(header_row)
 
@@ -82,6 +92,7 @@ class NudgeWindow(QtWidgets.QWidget):
         self._app.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self._app.setAccessibleName("Off-task application")
         layout.addWidget(self._app)
 
         self._why = QtWidgets.QLabel("")
@@ -89,6 +100,7 @@ class NudgeWindow(QtWidgets.QWidget):
         self._why.setTextInteractionFlags(
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        self._why.setAccessibleName("Reason for drift alert")
         layout.addWidget(self._why)
 
         self._title = QtWidgets.QLabel("")
@@ -100,17 +112,20 @@ class NudgeWindow(QtWidgets.QWidget):
         buttons.setSpacing(8)
         self._back_btn = QtWidgets.QPushButton("Back to task")
         self._back_btn.setToolTip("Dismiss this nudge until the next alert")
+        self._back_btn.setAccessibleName("Back to task")
         self._back_btn.clicked.connect(self._handle_back)
         buttons.addWidget(self._back_btn)
 
         self._trust_btn = QtWidgets.QPushButton("Trust this app")
         self._trust_btn.setToolTip("Always treat the active application as on-task")
+        self._trust_btn.setAccessibleName("Trust this app")
         self._trust_btn.clicked.connect(self._handle_trust)
         buttons.addWidget(self._trust_btn)
 
         buttons.addStretch(1)
         self._break_btn = QtWidgets.QPushButton("Take a 5m break")
         self._break_btn.setToolTip("Pause drift detection for a timed break")
+        self._break_btn.setAccessibleName("Take a break")
         self._break_btn.clicked.connect(self._handle_break)
         buttons.addWidget(self._break_btn)
         layout.addLayout(buttons)

@@ -576,11 +576,15 @@ class _FakeStatusIcon(_FakeWidget):
     def __init__(self, icon_name=None):
         super().__init__()
         self.icon_name = icon_name
+        self.icon_file = None
         self.tooltip_text = None
         self.visible = False
 
     def set_from_icon_name(self, icon_name):
         self.icon_name = icon_name
+
+    def set_from_file(self, filename):
+        self.icon_file = filename
 
     def set_tooltip_text(self, text):
         self.tooltip_text = text
@@ -921,6 +925,17 @@ class _HeadlessGuiMixin:
         stack.enter_context(mock.patch.object(gui, "GLib", fake_glib))
         stack.enter_context(
             mock.patch.object(gui, "NudgeWindow", side_effect=make_nudge)
+        )
+        # Default tests exercise the themed fallback; icon-specific tests patch
+        # these helpers explicitly.
+        stack.enter_context(
+            mock.patch.object(gui, "_theme_has_icon", return_value=False)
+        )
+        stack.enter_context(
+            mock.patch.object(gui.icons, "base_icon_path", return_value=None)
+        )
+        stack.enter_context(
+            mock.patch.object(gui.icons, "state_icon_path", return_value=None)
         )
 
         if not spawn_threads:
@@ -1432,6 +1447,49 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
             self.app.feedback.label,
             "Goal set — matching: code, python, terminal",
         )
+
+    def test_preset_buttons_highlight_the_current_goal(self):
+        for label in ("Coding", "Writing", "Studying", "Terminal"):
+            btn = self.app.preset_buttons[label]
+            self.assertNotIn("fg-preset-active", btn.get_style_context().classes)
+            self.assertEqual(btn.get_accessible().name, f"Preset: {label}")
+
+        self.app._apply_preset("python code terminal")
+        coding = self.app.preset_buttons["Coding"]
+        writing = self.app.preset_buttons["Writing"]
+        self.assertIn("fg-preset-active", coding.get_style_context().classes)
+        self.assertNotIn("fg-preset-active", writing.get_style_context().classes)
+        self.assertEqual(
+            coding.tooltip_text, "Current goal preset: python code terminal"
+        )
+        self.assertIn("Current goal preset", coding.get_accessible().description)
+
+        self.app._apply_preset("writing docs notes")
+        self.assertNotIn("fg-preset-active", coding.get_style_context().classes)
+        self.assertIn("fg-preset-active", writing.get_style_context().classes)
+
+        self.app.task_entry.set_text("rust cargo")
+        self.app._apply_task(None)
+        for label in ("Coding", "Writing", "Studying", "Terminal"):
+            btn = self.app.preset_buttons[label]
+            self.assertNotIn("fg-preset-active", btn.get_style_context().classes)
+            self.assertTrue(btn.tooltip_text.startswith("Set goal to: "))
+
+    def test_initial_preset_goal_is_marked_active_on_launch(self):
+        mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App(
+            "python code terminal", 1.0, rules_path=self._make_rules_path()
+        )
+        self.assertIn(
+            "fg-preset-active",
+            app.preset_buttons["Coding"].get_style_context().classes,
+        )
+
+    def test_snoozed_and_preset_css_use_accessible_palette_colors(self):
+        self.assertIn(b"#0969da", gui._CSS)
+        self.assertIn(b"color: #ffffff", gui._CSS)
+        self.assertIn(b"@theme_selected_bg_color", gui._CSS)
+        self.assertIn(b".fg-preset-active", gui._CSS)
 
     def test_update_app_buttons_contextual_labels(self):
         self.app._last_sample = {
@@ -2992,6 +3050,82 @@ class TestNudgeCardFlow(_HeadlessGuiMixin, unittest.TestCase):
                 self.assertEqual(self.app._alert_q.qsize(), 1)
                 fallback = self.app._alert_q.get_nowait()
                 self.assertTrue(fallback[2])
+
+
+class TestBrandIcons(_HeadlessGuiMixin, unittest.TestCase):
+    def test_window_uses_installed_focus_guard_icon_name(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        with mock.patch.object(
+            gui, "_theme_has_icon", side_effect=lambda name: name == "focus-guard"
+        ):
+            gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        win = gui.Gtk.Window.return_value
+        win.set_icon_name.assert_called_once_with("focus-guard")
+        win.set_icon_from_file.assert_not_called()
+
+    def test_window_uses_base_svg_when_theme_missing(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        with mock.patch.object(
+            gui.icons, "base_icon_path", return_value="/tmp/focus-guard.svg"
+        ):
+            gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        win = gui.Gtk.Window.return_value
+        win.set_icon_from_file.assert_called_once_with("/tmp/focus-guard.svg")
+        win.set_icon_name.assert_not_called()
+
+    def test_resolve_tray_icon_theme_then_path_then_fallback(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        with mock.patch.object(
+            gui,
+            "_theme_has_icon",
+            side_effect=lambda name: name == "focus-guard-strayed",
+        ):
+            self.assertEqual(
+                app._resolve_tray_icon("fg-strayed", "dialog-warning"),
+                "focus-guard-strayed",
+            )
+        with mock.patch.object(
+            gui.icons,
+            "state_icon_path",
+            return_value="/tmp/focus-guard-on.svg",
+        ):
+            self.assertEqual(
+                app._resolve_tray_icon("fg-on", "emblem-default"),
+                "/tmp/focus-guard-on.svg",
+            )
+        self.assertEqual(
+            app._resolve_tray_icon("fg-snoozed", "appointment-soon"),
+            "appointment-soon",
+        )
+
+    def test_status_icon_uses_file_path_for_asset_icons(self):
+        self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        fake_icon = _FakeStatusIcon()
+        app._tray = {"kind": "status_icon", "status_icon": fake_icon}
+        app._update_tray("Focus Guard — Distracted", "/tmp/focus-guard-strayed.svg")
+        self.assertEqual(fake_icon.icon_file, "/tmp/focus-guard-strayed.svg")
+        self.assertEqual(fake_icon.tooltip_text, "Focus Guard — Distracted")
+
+    def test_initial_tray_prefers_state_icon_name(self):
+        with mock.patch.object(
+            gui.Gdk.Screen, "get_default", return_value=object()
+        ):
+            mocks = self._enter_gtk_patches(spawn_threads=False)
+            with mock.patch.object(
+                gui,
+                "_theme_has_icon",
+                side_effect=lambda name: name == "focus-guard-paused",
+            ):
+                app = gui.App(
+                    "python terminal", 1.0, rules_path=self._make_rules_path()
+                )
+        self.assertEqual(app._tray["kind"], "indicator")
+        indicator_cls = mocks["AyatanaAppIndicator3"].Indicator
+        self.assertEqual(
+            indicator_cls.new.call_args.args[1], "focus-guard-paused"
+        )
 
 
 class TestBufferScrollAndDestroy(_HeadlessGuiMixin, unittest.TestCase):

@@ -96,6 +96,12 @@ package() {
     chmod 644 "$pkgdir/usr/share/applications/focus-guard.desktop"
     install -Dm644 "$src_dir/assets/focus-guard.svg" \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/focus-guard.svg"
+    if [[ -d "$src_dir/assets/icons" ]]; then
+        for icon_svg in "$src_dir"/assets/icons/*.svg; do
+            install -Dm644 "$icon_svg" \
+                "$pkgdir/usr/share/icons/hicolor/scalable/apps/$(basename "$icon_svg")"
+        done
+    fi
     install -Dm644 "$src_dir/LICENSE" \
         "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
     install -Dm644 "$src_dir/README.md" \

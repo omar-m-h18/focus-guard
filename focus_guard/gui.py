@@ -31,7 +31,7 @@ else:
     gi = None  # type: ignore[assignment]
     Gdk = GLib = Gtk = Pango = None  # type: ignore[assignment]
 
-from . import signals, state, summary  # noqa: E402
+from . import icons, signals, state, summary  # noqa: E402
 from .matcher import Task  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
@@ -80,9 +80,9 @@ _CSS = b"""
     color: @theme_fg_color;
 }
 .fg-snoozed {
-    background-color: rgba(9, 105, 218, 0.16);
-    color: #0969da;
-    border: 1px solid rgba(9, 105, 218, 0.35);
+    background-color: #0969da;
+    color: #ffffff;
+    border: 1px solid #0969da;
 }
 .fg-muted {
     color: alpha(@theme_fg_color, 0.80);
@@ -123,6 +123,12 @@ progressbar.fg-strayed-bar progress {
     font-size: 1.08em;
     font-weight: 600;
 }
+.fg-preset-active {
+    background-color: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+    border-color: @theme_selected_bg_color;
+    font-weight: 600;
+}
 """
 
 
@@ -142,6 +148,15 @@ def _set_app_metadata():
         GLib.set_prgname("focus-guard")
     if GLib.get_application_name() != "Focus Guard":
         GLib.set_application_name("Focus Guard")
+
+
+def _theme_has_icon(name):
+    """Return True when the active GTK icon theme exposes *name*."""
+    try:
+        theme = Gtk.IconTheme.get_default()
+        return bool(theme is not None and theme.has_icon(name))
+    except Exception:
+        return False
 
 
 def _set_accessible(widget, name=None, description=None):
@@ -226,7 +241,7 @@ class App:
         win = Gtk.Window()
         self.win = win
         self._set_title_state("Ready")
-        win.set_icon_name("preferences-system-time")
+        self._apply_window_icon()
         win.set_default_size(620, -1)
 
         accel = Gtk.AccelGroup()
@@ -555,12 +570,20 @@ class App:
         preset_lbl = Gtk.Label(label="Quick start:")
         _add_style_class(preset_lbl, "fg-muted")
         preset_row.pack_start(preset_lbl, False, False, 0)
+        self.preset_buttons = {}
         for label, goal in GOAL_PRESETS:
             btn = Gtk.Button(label=label)
             btn.set_tooltip_text(f"Set goal to: {goal}")
+            _set_accessible(
+                btn,
+                name=f"Preset: {label}",
+                description=f"Set goal to: {goal}",
+            )
             btn.connect("clicked", lambda _w, g=goal: self._apply_preset(g))
             preset_row.pack_start(btn, False, False, 0)
+            self.preset_buttons[label] = btn
         vbox.pack_start(preset_row, False, False, 0)
+        self._update_preset_state()
 
         # task feedback label (separated from 1 Hz monitoring status)
         initial_feedback = (
@@ -714,8 +737,39 @@ class App:
                 self._collecting = False
         return True
 
+    def _apply_window_icon(self):
+        """Use the installed shield icon, falling back to a themed icon."""
+        if _theme_has_icon(icons.BASE_ICON_NAME):
+            self.win.set_icon_name(icons.BASE_ICON_NAME)
+            return
+        base_path = icons.base_icon_path()
+        if base_path:
+            try:
+                self.win.set_icon_from_file(base_path)
+                return
+            except Exception:
+                pass
+        self.win.set_icon_name("preferences-system-time")
+
+    def _resolve_tray_icon(self, badge_cls, fallback="appointment-soon"):
+        """Resolve a branded state icon ref (theme name or absolute SVG path)."""
+        name = icons.state_icon_name(badge_cls)
+        if _theme_has_icon(name):
+            return name
+        path = icons.state_icon_path(badge_cls)
+        if path:
+            return path
+        return fallback
+
+    def _new_status_icon(self, icon_ref):
+        """Create a Gtk.StatusIcon from a theme name or absolute SVG path."""
+        if os.path.isabs(icon_ref) and hasattr(Gtk.StatusIcon, "new_from_file"):
+            return Gtk.StatusIcon.new_from_file(icon_ref)
+        return Gtk.StatusIcon.new_from_icon_name(icon_ref)
+
     def _init_tray(self):
         """Initialize an optional system tray icon (AppIndicator3 or StatusIcon)."""
+        initial_icon = self._resolve_tray_icon("fg-paused", "appointment-soon")
         try:
             menu = Gtk.Menu()
             show_item = Gtk.MenuItem(label="Show / Hide Window")
@@ -751,7 +805,7 @@ class App:
 
             indicator = AyatanaAppIndicator3.Indicator.new(
                 "focus-guard",
-                "appointment-soon",
+                initial_icon,
                 AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS,
             )
             indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
@@ -768,7 +822,7 @@ class App:
             pass
 
         try:
-            status_icon = Gtk.StatusIcon.new_from_icon_name("appointment-soon")
+            status_icon = self._new_status_icon(initial_icon)
             status_icon.set_tooltip_text("Focus Guard — On task")
             status_icon.set_visible(True)
             status_icon.connect("activate", self._toggle_window_visibility)
@@ -811,7 +865,10 @@ class App:
         elif kind == "status_icon":
             icon = self._tray["status_icon"]
             if icon_name:
-                icon.set_from_icon_name(icon_name)
+                if os.path.isabs(icon_name) and hasattr(icon, "set_from_file"):
+                    icon.set_from_file(icon_name)
+                else:
+                    icon.set_from_icon_name(icon_name)
             icon.set_tooltip_text(tooltip)
 
     def _update_tray_labels(self):
@@ -1172,7 +1229,8 @@ class App:
             self.grace_bar.show()
         else:
             self.grace_bar.hide()
-        self._update_tray(tray_tip, icon_name=tray_icon)
+        resolved_tray_icon = self._resolve_tray_icon(badge_cls, tray_icon)
+        self._update_tray(tray_tip, icon_name=resolved_tray_icon)
         self._update_tray_labels()
         if badge_cls != "fg-strayed":
             self._hide_nudge(reset=True)
@@ -1373,6 +1431,41 @@ class App:
             return True
         return False
 
+    def _update_preset_state(self):
+        """Highlight the preset matching the current applied goal, if any."""
+        current = (self.task_keywords or "").strip()
+        buttons = getattr(self, "preset_buttons", {})
+        for label, goal in GOAL_PRESETS:
+            btn = buttons.get(label)
+            if btn is None:
+                continue
+            is_active = current == goal.strip()
+            ctx_fn = getattr(btn, "get_style_context", None)
+            if ctx_fn is not None:
+                try:
+                    ctx = ctx_fn()
+                except Exception:
+                    ctx = None
+                if ctx is not None:
+                    if is_active:
+                        ctx.add_class("fg-preset-active")
+                    else:
+                        ctx.remove_class("fg-preset-active")
+            btn.set_tooltip_text(
+                f"Current goal preset: {goal}"
+                if is_active
+                else f"Set goal to: {goal}"
+            )
+            _set_accessible(
+                btn,
+                name=f"Preset: {label}",
+                description=(
+                    f"Current goal preset: {goal}"
+                    if is_active
+                    else f"Set goal to: {goal}"
+                ),
+            )
+
     def _apply_preset(self, goal):
         self.task_entry.set_text(goal)
         self._apply_task(None)
@@ -1392,6 +1485,7 @@ class App:
             return
         self._active_task_text = self.task_keywords
         self._sync_goal_dirty_state()
+        self._update_preset_state()
         self._generation += 1
         self._last_log_key = None
         self._last_eval_ts = None

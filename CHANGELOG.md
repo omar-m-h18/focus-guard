@@ -7,6 +7,11 @@ All notable changes to **Focus Guard** are documented in this file.
 ### Added
 - **Drift nudge card** on Linux (GTK3) and Windows (Qt6): an always-on-top, non-focus-stealing card appears on confirmed drift with the off-task duration, app/site label, reason, goal, and **Back to task / Trust this app / Take a Xm break** actions. It hides on recovery, pause, break, idle, self-focus, and shutdown, and re-shows on repeat alerts with a **Show nudge card** Settings toggle. Shared copy and episode state live in `focus_guard/nudge.py` (`nudge_gtk.py` / `nudge_qt.py`).
 - **Upgraded alert notifications**: focus-guard notifications now use drift-specific titles/bodies (`Focus Guard — You've drifted` / `Still off task`), app/site labels instead of raw window titles, and a Snooze action reflecting the selected break duration. Windows toasts map critical urgency to the `Important` scenario instead of discarding it.
+- **Branded shield icon family**: added on-task, grace, strayed, paused, and snoozed SVG badges under `assets/icons/`; window/taskbar, tray states, and nudge cards now use the shield family on Linux (GTK3) and Windows (Qt6), with themed/stock icon fallbacks when assets are missing. Packaging scripts and the PyInstaller spec install the icon folder.
+- **Preset affordance**: the quick-start preset matching the active goal is highlighted in both GUIs (using system selection colors on Linux and Qt palette highlight on Windows), with matching tooltip and accessible description.
+- **Windows accessibility parity**: added accessible names/descriptions across the Qt GUI and nudge card, explicit logical tab order, a 640×440 minimum window size, and updated the snoozed badge to white-on-blue for AA contrast.
+- **README visuals & privacy**: added a "See it" screenshot table, nudge-card demo GIF, and plain-language **Privacy** paragraph, using fresh captures under `assets/screenshots/`.
+- **Landing page draft**: added `site/index.html` with offline/install/pricing-placeholder/FAQ copy, Open Graph/Twitter metadata and favicon/OG image, plus `SoftwareApplication` and `FAQPage` JSON-LD whose FAQ answers match the visible text.
 - **Updates button** in both the GTK3 and PySide6 GUIs opens the GitHub Releases page in the default browser (no network code in Focus Guard).
 - Plain-language install instructions and an **Updating Focus Guard** section in README and release notes.
 - AUR packaging metadata (`.SRCINFO` and release tarball checksum) and WinGet manifests for `v0.2.0`.
@@ -15,6 +20,7 @@ All notable changes to **Focus Guard** are documented in this file.
 - **Windows foreground detection** no longer reports `explorer.exe` after launching Focus Guard from the Start menu, taskbar, desktop, Alt+Tab, or search. Explorer shell/overlay windows are ignored, real File Explorer windows remain detectable, and Win32 calls now declare explicit 64-bit-safe `argtypes`/`restype` prototypes.
 
 ### Changed
+- Snoozed hero badge now uses white text on solid blue (`#0969da`) for readable contrast in both light and dark themes.
 - Desktop GUI sound alerts default to on (`--no-sound` mutes them); CLI `start` defaults remain notify/sound off. The OS notification is now the fallback when the nudge card is disabled or cannot be shown.
 - Linux `Notify 0.7` drift notifications use the `focus-guard` app icon instead of the generic `appointment-soon` icon.
 - Windows upgrades now close Focus Guard cleanly through Restart Manager (registers for application restart, handles session-end close requests, and exits the event loop instead of hiding to tray).

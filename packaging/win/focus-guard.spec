@@ -11,6 +11,7 @@ from PyInstaller.utils.hooks import collect_all
 REPO_ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 ASSETS_DIR = os.path.join(REPO_ROOT, "assets")
 SVG_ICON = os.path.join(ASSETS_DIR, "focus-guard.svg")
+ICONS_DIR = os.path.join(ASSETS_DIR, "icons")
 ICO_ICON = os.path.join(ASSETS_DIR, "focus-guard.ico")
 ICON_PATH = ICO_ICON if os.path.isfile(ICO_ICON) else None
 
@@ -35,6 +36,8 @@ with open(CLI_ENTRY, "w", encoding="utf-8") as fh:
     )
 
 win_datas = [(SVG_ICON, "assets")]
+if os.path.isdir(ICONS_DIR):
+    win_datas.append((ICONS_DIR, os.path.join("assets", "icons")))
 if os.path.isfile(ICO_ICON):
     win_datas.append((ICO_ICON, "assets"))
 win_binaries = []

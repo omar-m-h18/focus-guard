@@ -113,6 +113,10 @@ chmod 0644 "$APP_DIR/focus-guard.desktop"
 
 cp "$REPO_ROOT/assets/focus-guard.svg" "$ICON_DIR/focus-guard.svg"
 chmod 0644 "$ICON_DIR/focus-guard.svg"
+if [ -d "$REPO_ROOT/assets/icons" ]; then
+    cp "$REPO_ROOT"/assets/icons/*.svg "$ICON_DIR/"
+    chmod 0644 "$ICON_DIR"/focus-guard-*.svg
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

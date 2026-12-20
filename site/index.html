@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Focus Guard — offline, privacy-first focus monitor for Windows and Linux</title>
+  <meta name="description" content="Focus Guard notices when your active app or site drifts from the goal you typed, explains why in plain English, and never uses the network.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Focus Guard — offline, privacy-first focus monitor">
+  <meta property="og:description" content="Set a goal, get a plain-English nudge when you drift, and keep your activity data on your own machine.">
+  <meta property="og:image" content="og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Focus Guard — offline, privacy-first focus monitor">
+  <meta name="twitter:description" content="Set a goal, get a plain-English nudge when you drift, and keep your activity data on your own machine.">
+  <meta name="twitter:image" content="og-image.png">
+  <!-- Hosting decision pending: add a canonical URL here once the final page URL is chosen. -->
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f8fc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #1f7a34;
+      --border: #d7e0ea;
+      --max: 1080px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --surface: #111827;
+        --text: #f1f5f9;
+        --muted: #cbd5e1;
+        --accent: #34d399;
+        --border: #263244;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+      line-height: 1.6;
+      background: var(--bg);
+      color: var(--text);
+    }
+    a { color: var(--accent); }
+    .wrap { max-width: var(--max); margin: 0 auto; padding: 32px 20px 64px; }
+    header.hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      gap: 32px;
+      align-items: center;
+      padding: 24px 0 40px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+    .brand img { width: 44px; height: 44px; }
+    h1 { font-size: clamp(2rem, 4vw, 3rem); line-height: 1.15; margin: 0 0 12px; }
+    h2 { font-size: 1.6rem; margin: 48px 0 16px; }
+    h3 { margin: 0 0 8px; font-size: 1.1rem; }
+    p { margin: 0 0 12px; }
+    .lead { font-size: 1.15rem; color: var(--muted); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+    .btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #0b1120;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    .btn.secondary { background: transparent; color: var(--text); border-color: var(--border); }
+    .shot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+    }
+    .shot img { display: block; width: 100%; height: auto; border-radius: 8px; }
+    figcaption { color: var(--muted); font-size: .9rem; padding: 8px 4px 2px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    ul.clean { margin: 0; padding-left: 1.2rem; }
+    ul.clean li { margin: 6px 0; }
+    .gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .install-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: .92em;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(127, 127, 127, .12);
+      overflow-x: auto;
+      font-size: .88rem;
+    }
+    .note {
+      border-left: 4px solid var(--accent);
+      padding: 12px 14px;
+      background: var(--surface);
+      border-radius: 0 8px 8px 0;
+    }
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin: 10px 0;
+    }
+    summary { cursor: pointer; font-weight: 650; }
+    details p { margin: 8px 0 0; color: var(--muted); }
+    footer { margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: .92rem; }
+    @media (max-width: 760px) {
+      header.hero, .grid-2, .gallery, .install-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Focus Guard",
+    "description": "Offline, privacy-first focus monitor for Windows 10/11 and Linux/X11 that notices when your active app or site drifts from the goal you typed and explains why in plain English.",
+    "applicationCategory": "ProductivityApplication",
+    "operatingSystem": "Windows 10/11, Linux X11",
+    "url": "https://github.com/omar-m-h18/focus-guard",
+    "downloadUrl": "https://github.com/omar-m-h18/focus-guard/releases/latest",
+    "softwareVersion": "0.2.0",
+    "license": "https://github.com/omar-m-h18/focus-guard/blob/main/LICENSE",
+    "featureList": [
+      "Offline, zero-telemetry focus monitoring",
+      "Plain-English Why? explanations for every verdict",
+      "Always-on-top drift nudge card with Back to task, Trust this app, and Take a break actions",
+      "Daily and 7-day focus summary",
+      "Windows 10/11 and Linux/X11 support"
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does Focus Guard work offline?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Focus Guard has no account, no telemetry, and no network code. Window titles, app names, rules, and logs stay on your computer."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does it block distracting apps or websites?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Focus Guard is a nudge tool, not a blocker. It notices when your active app or site drifts from the goal you typed, explains why in plain English, and offers quick actions such as Back to task, Trust this app, or Take a break."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Which Windows versions are supported?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Windows 10 and Windows 11 (x64). The installer is per-user, so it does not require admin rights."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Focus Guard work on Linux?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes, on an X11/Xorg session. Wayland-native windows are not supported yet, so choose Xorg at the login screen if you need automatic window detection."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does the matching work?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "You type a plain-English goal, such as python code terminal. Focus Guard checks the active window title, app name, working directory, and any URL in the title against your goal tokens, app aliases, and your saved trust or flag rules. Every verdict includes a Why? line explaining what matched."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is it a one-time purchase or a subscription?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Pricing is not final yet. The plan is a one-time purchase with a free core; final pricing will be listed on this page before launch."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Where is my data stored, and how do I uninstall Focus Guard?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Logs and rules stay in ~/.local/state/focus-guard/ on Linux or %LOCALAPPDATA%\\focus-guard\\ on Windows. Uninstalling removes the app; you can delete that folder to remove saved rules and logs too."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How is Focus Guard different from blockers or automatic time trackers?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Cold Turkey and Freedom focus on blocking distracting apps and sites. ActivityWatch is an open-source time tracker that records activity for review. Focus Guard is narrower: you set a goal, it notices drift, and it explains the result in plain English without blocking or uploading data."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <div class="brand">
+          <img src="../assets/focus-guard.svg" alt="Focus Guard shield icon">
+          <strong>Focus Guard</strong>
+        </div>
+        <h1>Notice when you drift. See exactly why.</h1>
+        <p class="lead">Focus Guard is an offline, privacy-first focus monitor for Windows and Linux. It notices when your active app or site drifts from the goal you typed, explains why in plain English, and never uses the network.</p>
+        <div class="btn-row">
+          <a class="btn" href="https://github.com/omar-m-h18/focus-guard/releases/latest">Download latest release</a>
+          <a class="btn secondary" href="https://github.com/omar-m-h18/focus-guard">View source on GitHub</a>
+        </div>
+      </div>
+      <figure class="shot" style="margin:0">
+        <img src="../assets/screenshots/hero.png" alt="Focus Guard window showing the ON TASK hero status card, the goal python code terminal, and the plain-English reason Why: Matched goal keyword 'code'." loading="eager">
+        <figcaption>Hero status card with a plain-English Why? reason.</figcaption>
+      </figure>
+    </header>
+
+    <section aria-labelledby="what">
+      <h2 id="what">What it does — and what it doesn't</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>What it does</h3>
+          <ul class="clean">
+            <li>Reads the active window locally and matches it against the goal you typed.</li>
+            <li>Explains every verdict with a plain-English Why? line, such as the matched keyword, app alias, or distraction rule.</li>
+            <li>Shows an always-on-top drift nudge card with Back to task, Trust this app, and Take a break actions.</li>
+            <li>Offers a Daily summary with focus rate, longest streak, and top distractions.</li>
+            <li>Keeps window titles, app names, rules, and logs on your own machine.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>What it doesn't</h3>
+          <ul class="clean">
+            <li>No blocking or forced website shutdowns. Focus Guard nudges; you stay in control.</li>
+            <li>No cloud account, sync, or telemetry.</li>
+            <li>No network code in the app. The Updates button only opens your browser to the releases page.</li>
+            <li>No opaque score or ML model deciding whether you are focused.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="screens">
+      <h2 id="screens">A closer look</h2>
+      <div class="gallery">
+        <figure class="shot" style="margin:0">
+          <img src="../assets/screenshots/nudge-card.png" alt="Focus Guard drift nudge card over a neutral desktop showing youtube.com in firefox, the off-task duration, the reason, and Back to task, Trust this app, and Take a 5m break buttons." loading="lazy">
+          <figcaption>Drift nudge card over the desktop.</figcaption>
+        </figure>
+        <figure class="shot" style="margin:0">
+          <img src="../assets/screenshots/summary.png" alt="Focus Summary dialog showing a 90 percent focus rate, focused and off-task time, longest streak, alerts, and top distractions for the last 1 day and 7 days." loading="lazy">
+          <figcaption>Daily and 7-day focus summary.</figcaption>
+        </figure>
+        <figure class="shot" style="margin:0">
+          <img src="../assets/screenshots/compact-hud.png" alt="Focus Guard compact HUD mode showing only the goal row and status card." loading="lazy">
+          <figcaption>Compact HUD mode (Ctrl+M) for a small corner status strip.</figcaption>
+        </figure>
+        <figure class="shot" style="margin:0">
+          <img src="../assets/screenshots/hero.png" alt="Focus Guard main window with preset Coding highlighted as the current goal." loading="lazy">
+          <figcaption>Goal presets highlight the active profile.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section aria-labelledby="install">
+      <h2 id="install">Install</h2>
+      <div class="install-grid">
+        <div class="card">
+          <h3>Windows 10 / 11</h3>
+          <p>Download <code>FocusGuard-Setup-&lt;version&gt;.exe</code> from the <a href="https://github.com/omar-m-h18/focus-guard/releases/latest">latest GitHub Release</a>. The installer is per-user and does not require admin rights.</p>
+        </div>
+        <div class="card">
+          <h3>Linux / X11</h3>
+          <p>Use the <code>.deb</code> package on Debian, Ubuntu, or Mint; build from <code>packaging/arch</code> on Arch Linux / CachyOS; or install with <code>install.sh</code> on other distributions. All downloads are on the <a href="https://github.com/omar-m-h18/focus-guard/releases/latest">latest GitHub Release</a>.</p>
+          <pre><code>git clone https://github.com/omar-m-h18/focus-guard.git
+cd focus-guard
+./install.sh</code></pre>
+        </div>
+      </div>
+      <p class="note" style="margin-top:16px">Focus Guard needs an X11/Xorg session on Linux. Wayland-native windows are not supported yet.</p>
+    </section>
+
+    <section id="pricing" aria-labelledby="pricing-title">
+      <h2 id="pricing-title">Pricing</h2>
+      <!-- PLACEHOLDER: confirm final pricing (one-time purchase with a free core) before publishing.
+           Add the confirmed price to this section and to the SoftwareApplication JSON-LD offers field. -->
+      <div class="card">
+        <p><strong>Pricing to be confirmed.</strong> Focus Guard is planned as a one-time purchase with a free core. Final pricing will be listed here before launch.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="faq">
+      <h2 id="faq">Frequently asked questions</h2>
+
+      <details>
+        <summary>Does Focus Guard work offline?</summary>
+        <p>Yes. Focus Guard has no account, no telemetry, and no network code. Window titles, app names, rules, and logs stay on your computer.</p>
+      </details>
+
+      <details>
+        <summary>Does it block distracting apps or websites?</summary>
+        <p>No. Focus Guard is a nudge tool, not a blocker. It notices when your active app or site drifts from the goal you typed, explains why in plain English, and offers quick actions such as Back to task, Trust this app, or Take a break.</p>
+      </details>
+
+      <details>
+        <summary>Which Windows versions are supported?</summary>
+        <p>Windows 10 and Windows 11 (x64). The installer is per-user, so it does not require admin rights.</p>
+      </details>
+
+      <details>
+        <summary>Does Focus Guard work on Linux?</summary>
+        <p>Yes, on an X11/Xorg session. Wayland-native windows are not supported yet, so choose Xorg at the login screen if you need automatic window detection.</p>
+      </details>
+
+      <details>
+        <summary>How does the matching work?</summary>
+        <p>You type a plain-English goal, such as python code terminal. Focus Guard checks the active window title, app name, working directory, and any URL in the title against your goal tokens, app aliases, and your saved trust or flag rules. Every verdict includes a Why? line explaining what matched.</p>
+      </details>
+
+      <details>
+        <summary>Is it a one-time purchase or a subscription?</summary>
+        <p>Pricing is not final yet. The plan is a one-time purchase with a free core; final pricing will be listed on this page before launch.</p>
+      </details>
+
+      <details>
+        <summary>Where is my data stored, and how do I uninstall Focus Guard?</summary>
+        <p>Logs and rules stay in ~/.local/state/focus-guard/ on Linux or %LOCALAPPDATA%\focus-guard\ on Windows. Uninstalling removes the app; you can delete that folder to remove saved rules and logs too.</p>
+      </details>
+
+      <details>
+        <summary>How is Focus Guard different from blockers or automatic time trackers?</summary>
+        <p>Cold Turkey and Freedom focus on blocking distracting apps and sites. ActivityWatch is an open-source time tracker that records activity for review. Focus Guard is narrower: you set a goal, it notices drift, and it explains the result in plain English without blocking or uploading data.</p>
+      </details>
+    </section>
+
+    <footer>
+      <p>Focus Guard is an offline, local-first desktop utility. Source and releases: <a href="https://github.com/omar-m-h18/focus-guard">github.com/omar-m-h18/focus-guard</a>.</p>
+    </footer>
+  </div>
+</body>
+</html>

@@ -439,6 +439,123 @@ class TestWinApp(unittest.TestCase):
             )
         )
 
+    def test_brand_icon_family_is_used_with_fallback(self):
+        app, _ = self._make_app()
+        base_path = gui_win.icons.base_icon_path()
+        self.assertTrue(base_path)
+        base_icon = gui_win._load_brand_icon(base_path)
+        self.assertIsNotNone(base_icon)
+        self.assertEqual(
+            app.win.windowIcon().cacheKey(), base_icon.cacheKey()
+        )
+        for badge_cls in ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed"):
+            with self.subTest(badge_cls=badge_cls):
+                state_path = gui_win.icons.state_icon_path(badge_cls)
+                self.assertTrue(state_path)
+                state_icon = gui_win._load_brand_icon(state_path)
+                self.assertIsNotNone(state_icon)
+                self.assertEqual(
+                    app._icon_for_style(badge_cls).cacheKey(),
+                    state_icon.cacheKey(),
+                )
+        with mock.patch.object(
+            gui_win.icons, "state_icon_path", return_value=None
+        ):
+            fallback_icon = app._icon_for_style("fg-on")
+        self.assertIsNotNone(fallback_icon)
+        self.assertNotEqual(fallback_icon.cacheKey(), base_icon.cacheKey())
+
+    def test_preset_active_state_matches_applied_goal(self):
+        app, _ = self._make_app(task_keywords="python code terminal")
+        active = {
+            label: btn.property("fgActive")
+            for label, _goal, btn in app.preset_buttons
+        }
+        self.assertEqual(active["Coding"], "true")
+        self.assertEqual(active["Writing"], "false")
+        coding_btn = app.preset_buttons[0][2]
+        self.assertEqual(
+            coding_btn.toolTip(), "Current goal preset: python code terminal"
+        )
+
+        app._apply_preset("writing docs notes")
+        active = {
+            label: btn.property("fgActive")
+            for label, _goal, btn in app.preset_buttons
+        }
+        self.assertEqual(active, {
+            "Coding": "false",
+            "Writing": "true",
+            "Studying": "false",
+            "Terminal": "false",
+        })
+        self.assertIn("Current goal preset", app.preset_buttons[1][2].accessibleDescription())
+
+        app.task_entry.setText("rust cargo")
+        app._apply_task()
+        self.assertTrue(
+            all(
+                btn.property("fgActive") == "false"
+                for _label, _goal, btn in app.preset_buttons
+            )
+        )
+
+    def test_windows_accessibility_parity_and_minimum_size(self):
+        app, _ = self._make_app()
+        named = [
+            app.win,
+            app.task_entry,
+            app.compact_btn,
+            app.hero_state,
+            app.grace_bar,
+            app.alert_banner,
+            app.why_label,
+            app.window_label,
+            app.session_label,
+            app.pause_btn,
+            app.snooze_combo,
+            app.settings_btn,
+            app.grace_combo,
+            app.feedback,
+            app.expander_btn,
+            app.text,
+        ]
+        for widget in named:
+            with self.subTest(widget=type(widget).__name__):
+                self.assertTrue(widget.accessibleName())
+        described = [
+            app.task_entry,
+            app.apply_btn,
+            app.compact_btn,
+            app.grace_bar,
+            app.pause_btn,
+            app.snooze_btn,
+            app.snooze_combo,
+            app.trust_btn,
+            app.flag_btn,
+            app.summary_btn,
+            app.manage_btn,
+            app.updates_btn,
+            app.settings_btn,
+            app.notify_chk,
+            app.nudge_chk,
+            app.sound_chk,
+            app.grace_combo,
+            app.expander_btn,
+            app.text,
+            app.clear_btn,
+        ]
+        for widget in described:
+            with self.subTest(widget=type(widget).__name__):
+                self.assertTrue(widget.accessibleDescription())
+        for _label, _goal, btn in app.preset_buttons:
+            self.assertTrue(btn.accessibleName().startswith("Preset: "))
+            self.assertTrue(btn.accessibleDescription())
+        self.assertGreaterEqual(app.win.minimumSize().width(), 640)
+        self.assertGreaterEqual(app.win.minimumSize().height(), 440)
+        self.assertIn('QPushButton[fgActive="true"]', gui_win._WINDOW_QSS)
+        self.assertIn("palette(highlight)", gui_win._WINDOW_QSS)
+
     def test_nudge_card_shows_dismisses_and_falls_back_to_toast(self):
         app, _ = self._make_app(
             task_keywords="python coding",
