@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: Omar.FocusGuard
-PackageVersion: "0.2.0"
+PackageVersion: "0.3.1"
 Scope: user
 UpgradeBehavior: install
 InstallModes:
@@ -12,8 +12,8 @@ Installers:
 - Architecture: x64
   InstallerType: inno
   Scope: user
-  InstallerUrl: https://github.com/omar-m-h18/focus-guard/releases/download/v0.2.0/FocusGuard-Setup-0.2.0.exe
-  InstallerSha256: E48735D15B842AA1D6511E294FB3FD6461DFFB73F0CA4B70B6168CB723FEBD2A
+  InstallerUrl: https://github.com/omar-m-h18/focus-guard/releases/download/v0.3.1/FocusGuard-Setup-0.3.1.exe
+  InstallerSha256: 68CAFC2C2A7C33AD466F68776FD8F913B922D09754C7622FA97AD63F58F973C43
   UpgradeBehavior: install
   InstallModes:
   - interactive
