@@ -79,6 +79,19 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install ".[win]" pyinstaller pillow
 
+      - name: Syntax check (py_compile)
+        shell: bash
+        run: python -m py_compile focus_guard/*.py focus_guard/backends/*.py
+
+      - name: Verify architecture constraints
+        shell: bash
+        run: bash scripts/check_constraints.sh
+
+      - name: Run unit test suite (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
       - name: Generate focus-guard.ico from SVG
         env:
           QT_QPA_PLATFORM: offscreen

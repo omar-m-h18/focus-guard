@@ -24,7 +24,7 @@ python3 -m py_compile focus_guard/*.py
 # Full unit test suite (headless, Linux)
 DISPLAY="" python3 -m unittest discover -s tests -v
 
-# Windows test suite (local/manual; PySide6 module skips on Linux)
+# Windows test suite (also runs in CI on windows-latest; PySide6 module skips on Linux)
 QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 
 # CLI / GUI entrypoints
@@ -65,7 +65,7 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-soun
 - **Design phases D2/D3 persistence/D7**: First-run hint, persisted last-goal/preset restore, and Arabic/RTL depend on backend `settings.py`/`i18n.py` (companion backend plan B2/B7). The preset active styling is already wired to whatever goal is applied/restored; wire hint visibility to `first_run_hint_dismissed` when settings lands.
 - **Headless Qt testing**: run with `QT_QPA_PLATFORM=offscreen` (PySide6 not installed in standard Linux CI; `test_gui_win` skips cleanly when PySide6 is absent). Patch `QtWidgets.QDialog.exec` with `new=fake_exec` (a plain function receives `self`), not `autospec=True, side_effect=...` — the latter calls the side effect with no arguments under PySide6.
 - **Built-in distraction precedence**: `DISTRACTION_KEYWORDS` (e.g. `youtube`) outrank `trusted_apps`, so trusting a browser keeps distracting sites flagged; only flagged user rules outrank built-ins.
-- **CI scope**: `.github/workflows/ci.yml` runs the Linux test job only; the Windows release packaging still runs on `windows-latest` when a `v*` tag is pushed. PySide6 GUI tests skip cleanly on Linux without PySide6.
+- **CI scope**: `.github/workflows/ci.yml` runs Linux (`ubuntu-24.04`) and Windows (`windows-latest`, `QT_QPA_PLATFORM=offscreen`) test jobs; `release.yml` runs the Windows tests before PyInstaller/Inno Setup packaging when a `v*` tag is pushed. PySide6 GUI tests skip cleanly on Linux without PySide6.
 - **State isolation**: tests must pass `rules_path`, `state_file`, and `log_file` inside `tempfile.TemporaryDirectory()` so they never touch `~/.local/state/focus-guard/`.
 - **Idle > 30 s**: pauses sampling (`IDLE — PAUSED`) without incrementing off-task time or resetting state.
 - **No active window (`0x0`)**: `has_active_window()` returns `False`; skip evaluation and preserve last known state.
