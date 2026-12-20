@@ -618,68 +618,96 @@ class TestWinApp(unittest.TestCase):
         self.assertGreater(app.monitor.snooze_remaining(), 0.0)
         self.assertFalse(nudge.isVisible())
 
-        # With the nudge card disabled the toast fallback is queued with
-        # the upgraded copy and selected snooze duration.
+        # With the nudge card disabled the toast fallback fires with the
+        # upgraded copy and selected snooze duration.  The alert worker
+        # thread consumes _alert_q, so assert on the delivered notification.
         app.monitor.cancel_snooze()
         app._nudge_episode.clear()
         app.nudge_enabled = False
-        app._apply_evaluated_outcome(
-            sample,
-            {
-                "eval": {
-                    "on_task": False,
-                    "reason": "Distraction detected: youtube",
+        alerts = []
+        shown = threading.Event()
+
+        def fake_notify_actionable(
+            title,
+            msg,
+            on_trust=None,
+            on_snooze=None,
+            urgency="normal",
+            snooze_label="Snooze 5m",
+        ):
+            alerts.append((title, msg, urgency, snooze_label))
+            shown.set()
+            return True
+
+        with mock.patch(
+            "focus_guard.gui_win.notify_actionable",
+            side_effect=fake_notify_actionable,
+        ):
+            app._apply_evaluated_outcome(
+                sample,
+                {
+                    "eval": {
+                        "on_task": False,
+                        "reason": "Distraction detected: youtube",
+                    },
+                    "info": {
+                        "on_task": False,
+                        "state": "strayed",
+                        "phase": "strayed",
+                        "off_task_sec": 65.0,
+                        "grace_sec": 30.0,
+                        "alert": True,
+                        "alert_count": 1,
+                        "urgency": "normal",
+                    },
+                    "trigger_alert": True,
+                    "state_changed": False,
                 },
-                "info": {
-                    "on_task": False,
-                    "state": "strayed",
-                    "phase": "strayed",
-                    "off_task_sec": 65.0,
-                    "grace_sec": 30.0,
-                    "alert": True,
-                    "alert_count": 1,
-                    "urgency": "normal",
-                },
-                "trigger_alert": True,
-                "state_changed": False,
-            },
-            now_mono=100.0,
-        )
-        item = app._alert_q.get_nowait()
-        self.assertEqual(item[0], "Focus Guard — You've drifted")
-        self.assertIn("youtube.com in chrome", item[1])
-        self.assertIn("off for 1m 5s", item[1])
-        self.assertTrue(item[2])
-        self.assertEqual(item[6], "Snooze 15m")
+                now_mono=100.0,
+            )
+            self.assertTrue(shown.wait(timeout=2.0))
+        self.assertEqual(alerts[0][0], "Focus Guard — You've drifted")
+        self.assertIn("youtube.com in chrome", alerts[0][1])
+        self.assertIn("off for 1m 5s", alerts[0][1])
+        self.assertEqual(alerts[0][3], "Snooze 15m")
 
         # Failed nudge presentation also falls back to the toast.
         app.nudge_enabled = True
         app._present_nudge = lambda _copy: False
         app._nudge_episode.on_alert()
-        app._apply_evaluated_outcome(
-            sample,
-            {
-                "eval": {
-                    "on_task": False,
-                    "reason": "Distraction detected: youtube",
+        fallback_shown = threading.Event()
+
+        def fake_fallback_notify(*_args, **_kwargs):
+            fallback_shown.set()
+            return True
+
+        with mock.patch(
+            "focus_guard.gui_win.notify_actionable",
+            side_effect=fake_fallback_notify,
+        ):
+            app._apply_evaluated_outcome(
+                sample,
+                {
+                    "eval": {
+                        "on_task": False,
+                        "reason": "Distraction detected: youtube",
+                    },
+                    "info": {
+                        "on_task": False,
+                        "state": "strayed",
+                        "phase": "strayed",
+                        "off_task_sec": 65.0,
+                        "grace_sec": 30.0,
+                        "alert": True,
+                        "alert_count": 1,
+                        "urgency": "normal",
+                    },
+                    "trigger_alert": True,
+                    "state_changed": False,
                 },
-                "info": {
-                    "on_task": False,
-                    "state": "strayed",
-                    "phase": "strayed",
-                    "off_task_sec": 65.0,
-                    "grace_sec": 30.0,
-                    "alert": True,
-                    "alert_count": 1,
-                    "urgency": "normal",
-                },
-                "trigger_alert": True,
-                "state_changed": False,
-            },
-            now_mono=101.0,
-        )
-        item = app._alert_q.get_nowait()
-        self.assertTrue(item[2])
+                now_mono=101.0,
+            )
+            self.assertTrue(fallback_shown.wait(timeout=2.0))
 
 
 if __name__ == "__main__":
