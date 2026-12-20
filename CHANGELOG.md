@@ -2,7 +2,7 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-20
 
 ### Added
 - **Drift nudge card** on Linux (GTK3) and Windows (Qt6): an always-on-top, non-focus-stealing card appears on confirmed drift with the off-task duration, app/site label, reason, goal, and **Back to task / Trust this app / Take a Xm break** actions. It hides on recovery, pause, break, idle, self-focus, and shutdown, and re-shows on repeat alerts with a **Show nudge card** Settings toggle. Shared copy and episode state live in `focus_guard/nudge.py` (`nudge_gtk.py` / `nudge_qt.py`).
@@ -25,7 +25,7 @@ All notable changes to **Focus Guard** are documented in this file.
 - Linux `Notify 0.7` drift notifications use the `focus-guard` app icon instead of the generic `appointment-soon` icon.
 - Windows upgrades now close Focus Guard cleanly through Restart Manager (registers for application restart, handles session-end close requests, and exits the event loop instead of hiding to tray).
 - Inno Setup installer explicitly enables `CloseApplications` and `RestartApplications`.
-- CI runs only the Linux test job; Windows release packaging remains on `windows-latest`.
+- CI now runs both Linux (`ubuntu-24.04`) and Windows (`windows-latest`, `QT_QPA_PLATFORM=offscreen`) test jobs; the Windows release build runs the test suite, syntax check, and constraint check before packaging.
 
 ## [0.2.0] - 2026-12-18
 
@@ -35,7 +35,7 @@ Cross-platform Windows support on top of the 0.1.0 Linux/X11 release.
 - **Platform backend layer (`focus_guard/backends/`)**: Selects the Linux/X11 backend (`linux_x11.py`) or Win32 backend (`win32.py`) at runtime. The Windows backend reads the foreground window, process metadata (including UWP child-process resolution), and idle time through Win32 APIs, and uses a named-mutex single-instance lock.
 - **PySide6 Windows GUI (`focus_guard/gui_win.py`)**: Qt6 port of the GTK3 app with the same Hero status card, plain-English `"Why?"` verdicts, goal presets, trust/flag rules, breaks, Compact HUD, daily summary, and `QSystemTrayIcon` tray. Thread-safe Qt signals bridge background sampling and `windows-toasts` callbacks.
 - **Windows notifications & packaging**: Native toast notifications (`windows-toasts`) with fallback, PyInstaller bundle (`focus-guard-gui.exe` + `focus-guard.exe`), portable ZIP, and Inno Setup per-user installer with optional desktop shortcut, CLI on `PATH`, and launch-at-sign-in.
-- **Cross-platform CI & releases**: Added a `windows-latest` test job (`QT_QPA_PLATFORM=offscreen`) and Windows release artifact builds published alongside the Linux `.deb`, wheel, and sdist on GitHub Releases.
+- **Cross-platform releases**: Windows release artifact builds published alongside the Linux `.deb`, wheel, and sdist on GitHub Releases.
 - **Windows-safe tests and helpers**: Added Win32 backend and PySide6 GUI test suites, SIGBREAK-safe CLI tests, and cross-platform path handling.
 
 ### Fixes & Cleanup
