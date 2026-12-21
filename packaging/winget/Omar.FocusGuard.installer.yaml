@@ -13,7 +13,7 @@ Installers:
   InstallerType: inno
   Scope: user
   InstallerUrl: https://github.com/omar-m-h18/focus-guard/releases/download/v0.3.1/FocusGuard-Setup-0.3.1.exe
-  InstallerSha256: 68CAFC2C2A7C33AD466F68776FD8F913B922D09754C7622FA97AD63F58F973C43
+  InstallerSha256: 68CAF2C2A7C33AD466F68776FD8F913B922D09754C7622FA97AD63F58F973C43
   UpgradeBehavior: install
   InstallModes:
   - interactive
