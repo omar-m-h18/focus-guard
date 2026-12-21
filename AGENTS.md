@@ -12,6 +12,13 @@ Offline, privacy-first task-drift monitor for Linux/X11 and Windows 10/11.
 - **No privileged ops**: no `/dev/input` reads, no `sudo` / root operations.
 - **State dir**: `~/.local/state/focus-guard/` on Linux, `%LOCALAPPDATA%\focus-guard\` on Windows (`state.json`, `log.jsonl` with 1 MiB rotation to `log.jsonl.1`, `rules.json`, `focus-guard.lock`).
 
+## External Actions & Legal Agreements (hard rule)
+
+- **Ask first, per action.** Never create forks, open/comment on/close pull requests or issues on other repositories, push to repos other than this repo's `origin`, publish packages to registries (WinGet, AUR, PyPI, etc.), post public messages, or change account settings without the user's explicit confirmation for that exact action and target.
+- **Phase approval is limited.** Approval to do a local task or cut a release does not authorize automatically continuing into the next phase's external submissions (e.g. B5 WinGet/AUR). Stop at the boundary and ask.
+- **Never accept legal terms** (CLA, EULA, terms of service) on the user's behalf; only the user may sign or agree.
+- **If an unapproved external action happens:** disclose it immediately, stop, close/revert the external artifacts as far as possible, fix any local fallout, and record it in `docs/incidents/` (see `docs/incidents/2026-12-20-winget-pr.md`).
+
 ## Commands
 
 ```bash
