@@ -31,7 +31,14 @@ else:
     gi = None  # type: ignore[assignment]
     Gdk = GLib = Gtk = Pango = None  # type: ignore[assignment]
 
-from . import icons, settings as settings_store, signals, state, summary  # noqa: E402
+from . import (  # noqa: E402
+    icons,
+    settings as settings_store,
+    signals,
+    state,
+    summary,
+    wayland,
+)
 from .matcher import Task  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
@@ -2246,6 +2253,12 @@ def main(argv=None):
     if not math.isfinite(args.interval) or args.interval <= 0:
         print(
             "focus-guard-gui: --interval must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 1
+    if wayland.is_wayland_session():
+        print(
+            f"focus-guard-gui: {wayland.X11_REQUIRED_MESSAGE}",
             file=sys.stderr,
         )
         return 1

@@ -5,6 +5,7 @@ All notable changes to **Focus Guard** are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Wayland startup guidance**: `focus-guard start` and `focus-guard-gui` detect Wayland sessions (including XWayland) and exit 1 with a plain-language message asking you to pick an X11/Xorg session instead of a generic display failure or silent no-window loop. Wayland feasibility research is recorded in `docs/wayland.md`.
 - **First-run tips card** in both GUIs: a fresh launch shows a compact, inline, dismissible **Three things to know** card explaining goal/presets, close-to-tray versus Quit (`Ctrl+Q`), and the `Why?` line. The **Got it** button is keyboard accessible, dismissal persists via `settings.json`, and the card hides in Compact HUD mode.
 - **Persisted GUI settings** in `settings.json` (state directory): the last applied goal/preset, nudge delay, break duration, sound, notifications, and nudge-card toggle are restored on launch and saved as you change them. Explicit CLI flags (`--task`, `--grace`, `--sound`/`--no-sound`, `--no-notify`) override saved values for that launch only.
 - **`--minimized`** for both GUIs: start hidden in the system tray with monitoring active, falling back to showing the window when no tray is available.

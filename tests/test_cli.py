@@ -630,6 +630,26 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
 
         return rc, out.getvalue(), err.getvalue(), notify_mock, bell_mock
 
+    def test_start_on_wayland_returns_1_with_plain_guidance(self):
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                cli.wayland, "is_wayland_session", return_value=True
+            ),
+            mock.patch.object(cli.state, "acquire_lock") as acq_mock,
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(["start", "--task", "python coding"])
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "focus-guard: Focus Guard needs an X11/Xorg session.",
+            err.getvalue(),
+        )
+        self.assertIn(
+            "Log out and pick 'Xorg' on the login screen.", err.getvalue()
+        )
+        acq_mock.assert_not_called()
+
     def test_start_tokenless_task_returns_1(self):
         for argv in (
             ["start", "--task", ""],

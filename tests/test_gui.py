@@ -1172,6 +1172,32 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 start_minimized=True,
             )
 
+    def test_main_on_wayland_prints_guidance_without_lock_or_gtk_init(self):
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                gui.wayland, "is_wayland_session", return_value=True
+            ),
+            mock.patch.object(gui.state, "acquire_lock") as acq_mock,
+            mock.patch.object(gui.Gtk, "init_check") as init_mock,
+            mock.patch.object(gui, "App") as app_cls,
+            mock.patch.object(gui.Gtk, "main") as gtk_main,
+            contextlib.redirect_stderr(err),
+        ):
+            rc = gui.main(["--task", "python"])
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "focus-guard-gui: Focus Guard needs an X11/Xorg session.",
+            err.getvalue(),
+        )
+        self.assertIn(
+            "Log out and pick 'Xorg' on the login screen.", err.getvalue()
+        )
+        acq_mock.assert_not_called()
+        init_mock.assert_not_called()
+        app_cls.assert_not_called()
+        gtk_main.assert_not_called()
+
     def test_main_rejects_invalid_interval_without_creating_app(self):
         for bad in ("0", "-1", "nan", "inf"):
             with self.subTest(interval=bad):

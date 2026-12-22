@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, signals, state, summary
+from . import __version__, signals, state, summary, wayland
 from .backends import backend
 from .matcher import RuleStore, Task
 from .monitor import Monitor
@@ -51,6 +51,9 @@ def _nap(stopped, interval):
 
 
 def cmd_start(args):
+    if wayland.is_wayland_session():
+        print(f"focus-guard: {wayland.X11_REQUIRED_MESSAGE}", file=sys.stderr)
+        return 1
     task = Task(args.task)
     if not task.tokens:
         print("focus-guard: --task must contain at least one keyword", file=sys.stderr)

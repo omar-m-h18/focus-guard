@@ -45,7 +45,7 @@ Focus Guard runs natively on **Windows 10/11** (Qt6) and **Linux/X11** (GTK3).
 - **Lightweight & deterministic**: Linux builds purely on Python 3.12+ stdlib and system GTK3 (`python3-gi`); Windows uses PySide6 (Qt6) and `windows-toasts`. No Electron, no cloud, no ML models.
 - **Explainable `"Why?"` verdicts**: Every sample explains *why* you are on-task or off-task (matched goal keyword, app alias, built-in distraction, or custom rule) instead of showing an opaque score.
 
-> **Requirements:** On Linux, an active **X11** session (`DISPLAY=:0.0`); Wayland-native windows are not supported. On Windows, **Windows 10/11** (x64).
+> **Requirements:** On Linux, an active **X11** session (`DISPLAY=:0.0`); Wayland-native windows are not supported, and startup exits with an Xorg guidance message (see [`docs/wayland.md`](docs/wayland.md)). On Windows, **Windows 10/11** (x64).
 
 ---
 
@@ -81,7 +81,7 @@ Open the [latest release page](https://github.com/omar-m-h18/focus-guard/release
 
 ### Debian / Ubuntu / Mint (`.deb`)
 
-Focus Guard requires an **X11** desktop session (Wayland-native windows are not supported). To check on GNOME, open **Settings → About → Windowing System**; if it says Wayland, choose an **Xorg/X11** session from the login screen menu.
+Focus Guard requires an **X11** desktop session (Wayland-native windows are not supported; on Wayland, startup exits with a plain-language message asking you to pick Xorg). To check on GNOME, open **Settings → About → Windowing System**; if it says Wayland, choose an **Xorg/X11** session from the login screen menu.
 
 1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
 2. Download **`focus-guard_0.3.1_all.deb`**.
@@ -225,6 +225,8 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | Path | Purpose |
 |---|---|
 | `focus_guard/signals.py` | Cross-platform signal collection entry point (window, process, URL, idle) |
+| `focus_guard/wayland.py` | Linux Wayland session detection + plain-language Xorg guidance |
+| `docs/wayland.md` | Wayland backend feasibility spike and no-go recommendation |
 | `focus_guard/backends/linux_x11.py` | Linux X11 (`xprop`), `/proc`, `libXss` backend |
 | `focus_guard/backends/win32.py` | Windows Win32 foreground-window, process, idle, notification, and lock backend |
 | `focus_guard/matcher.py` | `Task` parser, `RuleStore`, `Evaluator`, `APP_ALIASES` |

@@ -6,7 +6,7 @@ Offline, privacy-first task-drift monitor for Linux/X11 and Windows 10/11.
 
 - **Runtime (Linux)**: Python 3.12+ stdlib + `python3-gi` (`Gtk 3.0`, `Notify 0.7`, optional `AyatanaAppIndicator3`). Zero third-party Python packages on Linux; **no `pip`**.
 - **Runtime (Windows)**: Python 3.12+ with `PySide6` (Qt6 GUI) and `windows-toasts` (toast notifications), installed via `pip install ".[win]"`. Selected automatically when `sys.platform == "win32"`.
-- **Display**: Linux requires an X11 session (`DISPLAY=:0.0`); Wayland is unsupported. Windows 10/11 (x64) is supported via the Win32 backend.
+- **Display**: Linux requires an X11 session (`DISPLAY=:0.0`); Wayland is unsupported. `focus_guard/wayland.py` detects Wayland at startup (`XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY` unless `XDG_SESSION_TYPE=x11`); `focus-guard start` and `focus-guard-gui` exit 1 with a plain-language Xorg guidance message. Windows 10/11 (x64) is supported via the Win32 backend.
 - **Offline only**: zero network imports (`socket`, `urllib`, `http`, `requests`) anywhere in `focus_guard/`.
 - **Subprocesses**: strictly list-form (`shell=False`), no `str.format()` interpolation.
 - **No privileged ops**: no `/dev/input` reads, no `sudo` / root operations.
@@ -47,6 +47,7 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound|-
 
 - `focus_guard/backends/` — platform selection (`__init__.py`), `linux_x11.py` (X11/`/proc`/`libXss`), and `win32.py` (Win32 foreground window, process, idle, notifications, named-mutex lock).
 - `focus_guard/signals.py` — cross-platform `collect()` wrapper over the selected backend; active window, `WM_CLASS`, PID, `/proc/<pid>/comm` + `cwd` on Linux, URL regex from title, and `idle_ms`. Never raises on Linux; Windows uses Win32 APIs.
+- `focus_guard/wayland.py` — pure-stdlib Linux session detection (`is_wayland_env`, `is_wayland_session`, `X11_REQUIRED_MESSAGE`); no backend change. `docs/wayland.md` holds the Wayland spike and no-go recommendation.
 - `focus_guard/matcher.py` — `Task` (stopword-filtered goal tokens), `RuleStore` (`rules.json`), `Evaluator` (user rules > built-in distractions > goal tokens / 3+ char prefixes / `APP_ALIASES`).
 - `focus_guard/detector.py` — `Detector(grace_sec, recover_samples)` state machine (`on_task` → `grace` → `strayed`; escalates `urgency` from `"normal"` to `"critical"` on `alert_count >= 2`).
 - `focus_guard/state.py` — atomic `state.json` writes, `fcntl.flock` single-instance lock (`focus-guard.lock`), `log.jsonl` append + 1 MiB rotation.
