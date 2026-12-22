@@ -2068,8 +2068,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn("last 1 day, 1 samples", labels[0].label)
         self.assertIn("100.0%", labels[0].label)
         self.assertIn("last 7 days, 2 samples", labels[1].label)
-        self.assertIn("83.3%", labels[1].label)
-        self.assertIn("firefox (1s)", labels[1].label)
+        self.assertIn("100.0%", labels[1].label)
+        self.assertIn("Top distractions: (none)", labels[1].label)
 
     def test_on_sample_skips_alert_queue_when_notify_and_sound_disabled(self):
         off_task = {

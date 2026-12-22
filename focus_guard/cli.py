@@ -3,6 +3,7 @@
 import argparse
 import codecs
 import collections
+import gzip
 import json
 import math
 import os
@@ -372,12 +373,28 @@ def cmd_log(args):
                 out.wait()
             return 0
         return 128 - rc if rc < 0 else rc
+    if args.all:
+        try:
+            segments = state.log_segment_paths(path)
+            segments.sort(key=lambda item: (-item[0], 0 if item[1] else 1))
+            for _index, _is_gz, seg_path in segments:
+                opener = gzip.open if seg_path.endswith(".gz") else open
+                try:
+                    with opener(
+                        seg_path, "rt", encoding="utf-8", errors="replace"
+                    ) as f:
+                        print(f.read(), end="")
+                except (OSError, EOFError):
+                    continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                print(f.read(), end="")
+        except OSError as exc:
+            print(f"focus-guard: cannot read log file {path}: {exc}", file=sys.stderr)
+            return 1
+        return 0
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            if args.all:
-                print(f.read(), end="")
-            else:
-                print("".join(collections.deque(f, maxlen=lines)), end="")
+            print("".join(collections.deque(f, maxlen=lines)), end="")
     except OSError as exc:
         print(f"focus-guard: cannot read log file {path}: {exc}", file=sys.stderr)
         return 1

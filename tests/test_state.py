@@ -1,9 +1,11 @@
 """Unit tests for focus_guard.state."""
 
+import gzip
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -144,6 +146,90 @@ class TestStatePersistence(unittest.TestCase):
         self.assertIn("on_task", rec)
         self.assertIn("reason", rec)
         self.assertIn("alert", rec)
+
+    def test_rotation_gzips_older_segments_in_order(self):
+        for i in range(4):
+            state.append_log(
+                _sample(title=f"Window {i}"),
+                _info(),
+                log_file=self.log_file,
+                max_bytes=120,
+            )
+        segments = {
+            index: (is_gz, path)
+            for index, is_gz, path in state.log_segment_paths(self.log_file)
+        }
+        self.assertIn(1, segments)
+        self.assertIn(2, segments)
+        self.assertIn(3, segments)
+        self.assertFalse(segments[1][0])
+        self.assertTrue(segments[2][0])
+        self.assertTrue(segments[3][0])
+
+        with gzip.open(segments[2][1], "rt", encoding="utf-8") as f:
+            older = [json.loads(line) for line in f if line.strip()]
+        self.assertIn("Window 1", older[0]["title"])
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            current = [json.loads(line) for line in f if line.strip()]
+        self.assertIn("Window 3", current[-1]["title"])
+
+    def test_rotation_prunes_by_total_size_budget(self):
+        for i in range(7):
+            state.append_log(
+                _sample(title=f"Window {i} " + "x" * 30),
+                _info(),
+                log_file=self.log_file,
+                max_bytes=120,
+                max_total_bytes=450,
+                retention_days=7,
+            )
+        segments = state.log_segment_paths(self.log_file)
+        total = os.path.getsize(self.log_file) + sum(
+            os.path.getsize(path) for _i, _g, path in segments
+        )
+        self.assertLessEqual(total, 450)
+        # Newest active record survives; oldest archives were pruned.
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            current = [json.loads(line) for line in f if line.strip()]
+        self.assertIn("Window 6", current[-1]["title"])
+        self.assertTrue(segments)
+
+    def test_rotation_prunes_expired_archives(self):
+        with open(self.log_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": 1.0, "on_task": True}) + "\n")
+        old_segment = f"{self.log_file}.5.gz"
+        with gzip.open(old_segment, "wt", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": 0.0, "on_task": True}) + "\n")
+        old_ts = time.time() - 8 * 86400
+        os.utime(old_segment, (old_ts, old_ts))
+
+        state.append_log(
+            _sample(title="Fresh"),
+            _info(),
+            log_file=self.log_file,
+            max_bytes=1,
+            retention_days=7,
+        )
+        remaining = {
+            index: path
+            for index, _is_gz, path in state.log_segment_paths(self.log_file)
+        }
+        self.assertNotIn(6, remaining)
+        self.assertNotIn(5, remaining)
+
+    def test_append_log_marks_inactive_records(self):
+        info = _info(on_task=False, st="idle", reason="Monitoring paused (idle)")
+        info["inactive"] = True
+        state.append_log(_sample(), info, log_file=self.log_file)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            rec = json.loads(f.readline())
+        self.assertIs(rec["inactive"], True)
+        self.assertEqual(rec["state"], "idle")
+
+        state.append_log(_sample(), _info(), log_file=self.log_file)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f if line.strip()]
+        self.assertNotIn("inactive", records[1])
 
     def test_append_log_non_positive_max_bytes_does_not_rotate(self):
         for max_bytes in (0, -10):

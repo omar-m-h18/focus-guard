@@ -1,6 +1,7 @@
 """Log reading and focus summary analytics for focus-guard."""
 
 import collections
+import gzip
 import json
 import math
 import os
@@ -8,21 +9,41 @@ import time
 
 from . import state
 
+DEFAULT_MAX_GAP_SEC = state.DEFAULT_LOG_HEARTBEAT_SEC + 5.0
+_INACTIVE_STATES = frozenset(
+    {"idle", "no_window", "snoozed", "paused", "stopped", "inactive"}
+)
+
+
+def _is_inactive(rec: dict) -> bool:
+    if rec.get("inactive"):
+        return True
+    return str(rec.get("state") or "").strip().lower() in _INACTIVE_STATES
+
 
 def read_log_records(log_file=None, include_rotated=True) -> list[dict]:
-    """Read JSONL records from *log_file* (and ``<log_file>.1`` if present).
+    """Read JSONL records from *log_file* and its rotated segments.
 
-    Blank lines, unreadable files, invalid JSON, and non-dict JSON entries are
-    skipped without raising.
+    Rotated segments (``<log>.N`` / ``<log>.N.gz``) are read oldest-first,
+    followed by the active file. With *include_rotated* false only the active
+    file is read. Blank lines, unreadable files, corrupt gzip archives,
+    invalid JSON, and non-dict JSON entries are skipped without raising.
     """
     path = log_file or state.DEFAULT_LOG_FILE
-    paths = [f"{path}.1", path] if include_rotated else [path]
+    paths = []
+    if include_rotated:
+        segments = state.log_segment_paths(path)
+        # Highest index is oldest; for the same index plain text is newer.
+        segments.sort(key=lambda item: (-item[0], 0 if item[1] else 1))
+        paths.extend(seg_path for _index, _is_gz, seg_path in segments)
+    paths.append(path)
     records: list[dict] = []
     for p in paths:
         if not os.path.exists(p):
             continue
         try:
-            with open(p, "r", encoding="utf-8", errors="replace") as f:
+            opener = gzip.open if p.endswith(".gz") else open
+            with opener(p, "rt", encoding="utf-8", errors="replace") as f:
                 for raw_line in f:
                     line = raw_line.strip()
                     if not line:
@@ -33,7 +54,7 @@ def read_log_records(log_file=None, include_rotated=True) -> list[dict]:
                         continue
                     if isinstance(rec, dict):
                         records.append(rec)
-        except OSError:
+        except (OSError, EOFError):
             continue
     return records
 
@@ -67,8 +88,16 @@ def _record_label(rec: dict) -> str:
     return "unknown"
 
 
-def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
-    """Compute focus metrics over *records* within the trailing *days* window."""
+def summarize(records, days=1, now_ts=None, max_gap_sec=DEFAULT_MAX_GAP_SEC) -> dict:
+    """Compute focus metrics over *records* within the trailing *days* window.
+
+    Each active record describes the interval from its timestamp to the next
+    record; intervals longer than *max_gap_sec* are treated as unknown (so
+    idle, sleep, or quit gaps are not counted). Inactive boundary markers
+    (``inactive: true`` or inactive states such as ``idle``/``no_window``/
+    ``snoozed``/``stopped``) end the interval, are excluded from sample and
+    app counts, and reset streaks.
+    """
     now = time.time() if now_ts is None else float(now_ts)
     cutoff = now - days * 86400.0 if (days and days > 0) else None
     max_gap = max(float(max_gap_sec), 0.0)
@@ -87,8 +116,9 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
 
     filtered.sort(key=lambda item: item[0])
 
-    samples = len(filtered)
+    samples = 0
     on_task_samples = 0
+    off_task_samples = 0
     focused_sec = 0.0
     off_task_sec = 0.0
     current_streak = 0.0
@@ -98,18 +128,21 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
     distraction_counts: collections.Counter[str] = collections.Counter()
     distraction_secs: collections.defaultdict[str, float] = collections.defaultdict(float)
 
-    prev_ts = 0.0
     for i, (ts, rec) in enumerate(filtered):
-        on_task = bool(rec.get("on_task", rec.get("state") == "on_task"))
-        if i == 0:
-            dt = min(1.0, max_gap)
+        if i + 1 < len(filtered):
+            gap = filtered[i + 1][0] - ts
+            dt = gap if 0.0 <= gap <= max_gap else 0.0
+            gap_broke = gap > max_gap
         else:
-            gap = ts - prev_ts
-            if gap > max_gap:
-                current_streak = 0.0
-            dt = min(max(gap, 0.0), max_gap)
-        prev_ts = ts
+            dt = min(1.0, max_gap)
+            gap_broke = False
 
+        if _is_inactive(rec):
+            current_streak = 0.0
+            continue
+
+        samples += 1
+        on_task = bool(rec.get("on_task", rec.get("state") == "on_task"))
         label = _record_label(rec)
         app_counts[label] += 1
 
@@ -120,15 +153,18 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
             if current_streak > longest_streak_sec:
                 longest_streak_sec = current_streak
         else:
+            off_task_samples += 1
             off_task_sec += dt
             current_streak = 0.0
             distraction_counts[label] += 1
             distraction_secs[label] += dt
 
+        if gap_broke:
+            current_streak = 0.0
+
         if bool(rec.get("alert")):
             alerts += 1
 
-    off_task_samples = samples - on_task_samples
     total_sec = focused_sec + off_task_sec
     if total_sec > 0.0:
         focus_pct = round(100.0 * focused_sec / total_sec, 1)
@@ -137,8 +173,16 @@ def summarize(records, days=1, now_ts=None, max_gap_sec=5.0) -> dict:
     else:
         focus_pct = 0.0
 
+    if total_sec > 0.0:
+        ranked_distractions = [
+            (label, count)
+            for label, count in distraction_counts.items()
+            if distraction_secs.get(label, 0.0) > 0.0
+        ]
+    else:
+        ranked_distractions = list(distraction_counts.items())
     sorted_distractions = sorted(
-        distraction_counts.items(),
+        ranked_distractions,
         key=lambda item: (distraction_secs[item[0]], item[1]),
         reverse=True,
     )

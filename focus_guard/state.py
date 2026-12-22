@@ -4,8 +4,11 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+import gzip
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
 import time
@@ -16,7 +19,10 @@ DEFAULT_STATE_DIR = backend.default_state_dir()
 DEFAULT_STATE_FILE = os.path.join(DEFAULT_STATE_DIR, "state.json")
 DEFAULT_LOG_FILE = os.path.join(DEFAULT_STATE_DIR, "log.jsonl")
 DEFAULT_LOCK_FILE = os.path.join(DEFAULT_STATE_DIR, "focus-guard.lock")
-DEFAULT_MAX_LOG_BYTES = 1_048_576  # 1 MB
+DEFAULT_MAX_LOG_BYTES = 1_048_576  # 1 MB active segment
+DEFAULT_LOG_HEARTBEAT_SEC = 15.0
+DEFAULT_LOG_RETENTION_DAYS = 7
+DEFAULT_LOG_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MB active + archives
 
 
 def ensure_dirs(state_dir=None):
@@ -155,18 +161,145 @@ def mark_stopped(state_file=None):
     _atomic_write_json(path, data)
 
 
-def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES, task=None):
-    """Append a JSONL record to *log_file*, rotating to ``.1`` at *max_bytes*."""
+def log_segment_paths(log_file=None):
+    """Return rotated log segments for *log_file* as ``(index, is_gz, path)``.
+
+    Segments are named ``<log>.N`` or ``<log>.N.gz`` (``N >= 1``), where higher
+    indexes are older.
+    """
+    path = log_file or DEFAULT_LOG_FILE
+    parent = os.path.dirname(os.path.abspath(path))
+    base = os.path.basename(path)
+    pattern = re.compile(r"^" + re.escape(base) + r"\.(\d+)(\.gz)?$")
+    segments = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return []
+    for name in names:
+        match = pattern.match(name)
+        if not match:
+            continue
+        segments.append(
+            (int(match.group(1)), bool(match.group(2)), os.path.join(parent, name))
+        )
+    return segments
+
+
+def _gzip_to(src, dst):
+    """Compress *src* into *dst* atomically via temp file + replace."""
+    parent = os.path.dirname(os.path.abspath(dst))
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".log.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with open(src, "rb") as fin, gzip.open(tmp, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+            fout.flush()
+            os.fsync(fout.fileno())
+        _replace_with_retry(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _prune_log_segments(path, max_total_bytes, retention_days):
+    """Delete archives older than *retention_days* or over *max_total_bytes*."""
+    segments = log_segment_paths(path)
+    if retention_days and retention_days > 0:
+        cutoff = time.time() - float(retention_days) * 86400.0
+        kept = []
+        for index, is_gz, seg_path in segments:
+            try:
+                mtime = os.path.getmtime(seg_path)
+            except OSError:
+                continue
+            if mtime < cutoff:
+                try:
+                    os.unlink(seg_path)
+                except OSError:
+                    pass
+            else:
+                kept.append((index, is_gz, seg_path))
+        segments = kept
+
+    if not max_total_bytes or max_total_bytes <= 0:
+        return
+
+    def _size(p):
+        try:
+            return os.path.getsize(p)
+        except OSError:
+            return 0
+
+    total = _size(path) + sum(_size(p) for _i, _g, p in segments)
+    # Highest index = oldest segment; prune oldest first until within budget.
+    for _index, _is_gz, seg_path in sorted(segments, reverse=True):
+        if total <= max_total_bytes:
+            break
+        seg_size = _size(seg_path)
+        try:
+            os.unlink(seg_path)
+        except OSError:
+            continue
+        total -= seg_size
+
+
+def _rotate_log(path):
+    """Rotate the active log to ``.1`` and gzip older ``.1`` into ``.2.gz`` etc."""
+    segments = log_segment_paths(path)
+
+    # Shift existing archives with index >= 2 up by one (highest first).
+    for index, is_gz, seg_path in sorted(segments, reverse=True):
+        if index < 2:
+            continue
+        target = f"{path}.{index + 1}{'.gz' if is_gz else ''}"
+        _replace_with_retry(seg_path, target)
+
+    # Preserve any previous .1 / .1.gz as .2.gz.
+    plain_1 = f"{path}.1"
+    gz_1 = f"{path}.1.gz"
+    if os.path.exists(plain_1):
+        _gzip_to(plain_1, f"{path}.2.gz")
+        try:
+            os.unlink(plain_1)
+        except OSError:
+            pass
+    elif os.path.exists(gz_1):
+        _replace_with_retry(gz_1, f"{path}.2.gz")
+
+    _replace_with_retry(path, plain_1)
+
+
+def append_log(
+    sample,
+    info,
+    log_file=None,
+    max_bytes=DEFAULT_MAX_LOG_BYTES,
+    task=None,
+    max_total_bytes=DEFAULT_LOG_MAX_TOTAL_BYTES,
+    retention_days=DEFAULT_LOG_RETENTION_DAYS,
+):
+    """Append a JSONL record to *log_file* with bounded rolling retention.
+
+    When the active file reaches *max_bytes* it rotates to ``.1``; older
+    segments are gzipped and pruned by age (*retention_days*) and total size
+    (*max_total_bytes*).
+    """
     path = log_file or DEFAULT_LOG_FILE
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
+    rotated = False
     if (
         max_bytes is not None
         and max_bytes > 0
         and os.path.exists(path)
         and os.path.getsize(path) >= max_bytes
     ):
-        _replace_with_retry(path, f"{path}.1")
+        _rotate_log(path)
+        rotated = True
     rec = {
         "ts": time.time(),
         "title": sample.get("title"),
@@ -176,7 +309,11 @@ def append_log(sample, info, log_file=None, max_bytes=DEFAULT_MAX_LOG_BYTES, tas
         "reason": info.get("reason") or "",
         "alert": bool(info["alert"]),
     }
+    if info.get("inactive"):
+        rec["inactive"] = True
     if task is not None:
         rec["task"] = task
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
+    if rotated:
+        _prune_log_segments(path, max_total_bytes, retention_days)

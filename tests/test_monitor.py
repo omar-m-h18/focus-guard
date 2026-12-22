@@ -142,15 +142,27 @@ class TestMonitor(unittest.TestCase):
 
         with open(self.log_file, "r", encoding="utf-8") as f:
             lines = [json.loads(line) for line in f]
-        self.assertEqual(len(lines), 6)
+        # Sparse transition logging: initial on-task, grace off-task, strayed
+        # alert, recovering on-task, recovered on-task = 5 records.
+        self.assertEqual(len(lines), 5)
         self.assertTrue(lines[2]["alert"])
-        self.assertFalse(lines[3]["alert"])
+        self.assertEqual(lines[2]["state"], "strayed")
+        self.assertEqual(lines[3]["state"], "strayed")
+        self.assertTrue(lines[3]["on_task"])
 
-        # mark_stopped persists stopped status
+        # mark_stopped persists stopped status and closes the interval once.
         mon.mark_stopped()
         stopped_data, err = read_state(self.state_file)
         self.assertIsNone(err)
         self.assertEqual(stopped_data["status"], "stopped")
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(len(records), 6)
+        self.assertTrue(records[-1].get("inactive"))
+        self.assertEqual(records[-1]["state"], "stopped")
+        mon.mark_stopped()
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            self.assertEqual(len([json.loads(line) for line in f]), 6)
 
     def test_set_task_validation_and_reset(self):
         mon = self._make_monitor(task="coding python", grace_sec=15.0)
@@ -358,6 +370,68 @@ class TestMonitor(unittest.TestCase):
         r_after_nowin = mon.step(off_sample, now_mono=191.0)
         self.assertEqual(r_after_nowin["info"]["state"], "on_task")
         self.assertEqual(r_after_nowin["info"]["off_task_sec"], 0.0)
+
+    def test_heartbeat_logs_only_when_due_or_state_changes(self):
+        mon = self._make_monitor(task="coding python", grace_sec=60.0)
+        on_sample = _sample(title="main.py", proc="code")
+        mon.step(on_sample, now_mono=100.0)
+        mon.step(on_sample, now_mono=105.0)
+        mon.step(on_sample, now_mono=114.0)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.readlines()), 1)
+        # Heartbeat default is 15s: 100 -> 115 logs another snapshot.
+        mon.step(on_sample, now_mono=115.0)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.readlines()), 2)
+        # A state/app transition logs immediately without waiting for heartbeat.
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+        mon.step(off_sample, now_mono=116.0)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            self.assertEqual(len(f.readlines()), 3)
+
+    def test_inactive_markers_once_per_pause_kind(self):
+        mon = self._make_monitor(task="coding python", grace_sec=60.0)
+        on_sample = _sample(title="main.py", proc="code")
+        idle_sample = _sample(
+            title="main.py", proc="code", idle_ms=IDLE_THRESHOLD_MS + 1
+        )
+        mon.step(on_sample, now_mono=100.0)
+        mon.step(idle_sample, now_mono=105.0)
+        mon.step(idle_sample, now_mono=106.0)
+        mon.step({"win_id": "0x0"}, now_mono=110.0)
+        mon.step(on_sample, now_mono=200.0)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f]
+        states = [rec["state"] for rec in records]
+        self.assertEqual(states, ["on_task", "idle", "no_window", "on_task"])
+        self.assertTrue(records[1].get("inactive"))
+        self.assertTrue(records[2].get("inactive"))
+        self.assertNotIn("inactive", records[0])
+        self.assertNotIn("inactive", records[3])
+
+    def test_inactive_marker_only_after_evaluated_activity(self):
+        mon = self._make_monitor(task="coding python", grace_sec=60.0)
+        mon.step({"win_id": "0x0"}, now_mono=100.0)
+        self.assertFalse(os.path.exists(self.log_file))
+        mon.step(_sample(idle_ms=IDLE_THRESHOLD_MS + 1), now_mono=105.0)
+        self.assertFalse(os.path.exists(self.log_file))
+        mon.mark_stopped()
+        self.assertFalse(os.path.exists(self.log_file))
+
+    def test_snoozed_marker_written_once_during_break(self):
+        mon = self._make_monitor(task="coding python", grace_sec=60.0)
+        on_sample = _sample(title="main.py", proc="code")
+        mon.step(on_sample, now_mono=100.0)
+        mon.start_snooze(50.0, now_mono=100.0)
+        mon.step(on_sample, now_mono=110.0)
+        mon.step(on_sample, now_mono=120.0)
+        mon.step(on_sample, now_mono=151.0)
+        with open(self.log_file, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f]
+        states = [rec["state"] for rec in records]
+        self.assertEqual(states, ["on_task", "snoozed", "on_task"])
+        self.assertTrue(records[1].get("inactive"))
+        self.assertTrue(records[1]["reason"].startswith("Monitoring paused"))
 
     def test_reset_detector_preserves_recover_samples_and_repeat_sec(self):
         mon = self._make_monitor(task="coding python", grace_sec=12.0)

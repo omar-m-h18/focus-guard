@@ -34,6 +34,12 @@ class Monitor:
         self._own_pid = os.getpid()
         self._snooze_until = None
         self._snooze_resumed_pending = False
+        self._log_heartbeat_sec = state.DEFAULT_LOG_HEARTBEAT_SEC
+        self._last_log_signature = None
+        self._last_log_now = None
+        self._last_inactive_kind = None
+        self._has_logged = False
+        self._stopped_logged = False
 
     @staticmethod
     def _build_task(task_keywords):
@@ -50,6 +56,8 @@ class Monitor:
         )
         self.prev_alert = False
         self.prev_state = "on_task"
+        self._last_log_signature = None
+        self._last_log_now = None
 
     def _expire_snooze(self):
         self._snooze_until = None
@@ -90,6 +98,67 @@ class Monitor:
             return 0.0
         return remaining
 
+    @staticmethod
+    def _log_signature(sample, info):
+        """Compact identity of state changes worth persisting to log.jsonl."""
+        proc = (sample.get("proc") or "").strip()
+        cls = (sample.get("cls") or "").strip()
+        title = (sample.get("title") or "").strip()
+        label = proc or title or cls
+        reason = info.get("reason") or ""
+        distraction = ""
+        prefix = "Distraction detected: "
+        if reason.startswith(prefix):
+            distraction = reason[len(prefix):].strip()
+        return (
+            info.get("state"),
+            bool(info.get("on_task")),
+            label,
+            distraction,
+        )
+
+    def _mark_inactive(self, kind, sample, reason, now):
+        """Write a single inactive boundary marker for the current pause kind."""
+        if self._last_inactive_kind == kind:
+            return
+        if not self._has_logged:
+            # Don't create a log file for a session with no evaluated activity.
+            self._last_inactive_kind = kind
+            return
+        info = {
+            "state": kind,
+            "on_task": False,
+            "off_task_sec": 0.0,
+            "reason": reason,
+            "alert": False,
+            "inactive": True,
+        }
+        state.append_log(sample or {}, info, log_file=self._log_file)
+        self._last_inactive_kind = kind
+        self._last_log_signature = None
+        self._last_log_now = now
+        self._has_logged = True
+
+    def _maybe_log_evaluated(self, sample, info, now):
+        """Persist on state/app/reason transitions, alerts, or heartbeat."""
+        signature = self._log_signature(sample, info)
+        now = float(now)
+        heartbeat_due = (
+            self._last_log_now is None
+            or (now - self._last_log_now) >= self._log_heartbeat_sec
+        )
+        if not (
+            bool(info.get("alert"))
+            or signature != self._last_log_signature
+            or heartbeat_due
+        ):
+            return
+        state.append_log(sample, info, log_file=self._log_file)
+        self._last_log_signature = signature
+        self._last_log_now = now
+        self._last_inactive_kind = None
+        self._has_logged = True
+
     def _evaluate_sample(self, sample, now, snooze_resumed=False):
         sample = sample or {}
         res = self.evaluator.evaluate(self.task, sample, self.rules)
@@ -99,7 +168,7 @@ class Monitor:
         state.write_state(
             sample, info, status="running", state_file=self._state_file
         )
-        state.append_log(sample, info, log_file=self._log_file)
+        self._maybe_log_evaluated(sample, info, now)
         trigger_alert = bool(info["alert"])
         state_changed = info["state"] != self.prev_state
         self.prev_alert = info["alert"]
@@ -125,6 +194,12 @@ class Monitor:
         if self._snooze_until is not None:
             if now < self._snooze_until:
                 self.prev_alert = False
+                self._mark_inactive(
+                    "snoozed",
+                    sample,
+                    "Monitoring paused (break)",
+                    now,
+                )
                 return {
                     "kind": "snoozed",
                     "remaining_sec": self._snooze_until - now,
@@ -135,6 +210,12 @@ class Monitor:
 
         if not signals.has_active_window(sample):
             self._reset_detector()
+            self._mark_inactive(
+                "no_window",
+                sample,
+                "Monitoring paused (no active window)",
+                now,
+            )
             return {"kind": "no_window", "snooze_resumed": snooze_resumed}
 
         if (
@@ -142,6 +223,12 @@ class Monitor:
             and sample.get("idle_ms") > IDLE_THRESHOLD_MS
         ):
             self._reset_detector()
+            self._mark_inactive(
+                "idle",
+                sample,
+                "Monitoring paused (idle)",
+                now,
+            )
             return {"kind": "idle", "snooze_resumed": snooze_resumed}
 
         return self._evaluate_sample(sample, now, snooze_resumed=snooze_resumed)
@@ -154,5 +241,13 @@ class Monitor:
         return self._evaluate_sample(sample, now, snooze_resumed=False)
 
     def mark_stopped(self):
-        """Persist stopped status to the configured state file."""
+        """Persist stopped status and close the log interval if activity was logged."""
+        if self._has_logged and not self._stopped_logged:
+            self._mark_inactive(
+                "stopped",
+                None,
+                "Monitoring stopped",
+                time.monotonic(),
+            )
+            self._stopped_logged = True
         state.mark_stopped(state_file=self._state_file)

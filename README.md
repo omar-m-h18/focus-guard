@@ -181,7 +181,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **One-click rules & `Manage rules…`**: Trust or flag the active app in one click, or open **Manage rules…** to add/remove both app and keyword rules.
 - **Flexible breaks (`2m` / `5m` / `15m`)**: Pause drift detection for a timed break with automatic resume and a gentle end-of-break notification.
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
-- **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions.
+- **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions from the full retained rolling history (sparse state-change + 15 s heartbeat entries, compressed 1 MiB segments pruned at 7 days / 20 MB).
 - **Updates button**: Opens the GitHub Releases page in your browser so you can download the latest installer or `.deb`.
 - **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
 - **Actionable notifications & tray**: The OS notification is a fallback when the nudge card is disabled or unavailable. Linux `Notify 0.7` and Windows (`windows-toasts`) alerts use clear drift copy, **Trust this app** / **Snooze** actions reflecting your selected break duration, and critical urgency escalation on Windows. The alert sound is on by default in the desktop GUI (`--no-sound` mutes it). The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
@@ -214,7 +214,7 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 |---|---|
 | `start` | Monitor the active window on Linux/X11 or Windows (`--notify` / `--sound` default to off in CLI mode) |
 | `status` | Show live status (checks PID liveness), current window, `"Why?"` reason, and alert state |
-| `log` | Print the last 20 entries from `log.jsonl` (or `--all`, `-n N`, `--follow` via `tail -F`) |
+| `log` | Print the last 20 entries from the active `log.jsonl` (or `--all` across rotated `.N`/`.N.gz` segments, `-n N`, `--follow` via `tail -F`) |
 | `summary` | Time-weighted focus rate, focused/off-task duration, longest streak, and top distractions |
 | `rules` | Manage `trusted_apps`, `flagged_apps`, `trusted_keywords`, and `flagged_keywords` |
 
@@ -232,7 +232,7 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | `focus_guard/matcher.py` | `Task` parser, `RuleStore`, `Evaluator`, `APP_ALIASES` |
 | `focus_guard/detector.py` | Grace-period & backoff state machine (`Detector`) |
 | `focus_guard/monitor.py` | Shared `Monitor` orchestration (CLI + GUI) |
-| `focus_guard/state.py` | Atomic `state.json` writes, single-instance lock, rotating `log.jsonl` |
+| `focus_guard/state.py` | Atomic `state.json` writes, single-instance lock, bounded rotating/gzipped `log.jsonl` retention |
 | `focus_guard/settings.py` | Persistent `settings.json` load/save/update with validation and atomic writes |
 | `focus_guard/summary.py` | Log reader and time-weighted focus analytics |
 | `focus_guard/notifier.py` | Linux `Notify 0.7` / `notify-send` + `paplay` / `pw-play` / `canberra-gtk-play` |

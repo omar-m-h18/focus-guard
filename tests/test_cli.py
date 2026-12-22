@@ -1,6 +1,7 @@
 """Unit tests for focus_guard.cli."""
 
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -313,6 +314,31 @@ class TestLog(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["log", "--all"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.getvalue(), "".join(lines))
+
+    def test_cmd_log_all_includes_rotated_and_gzip_segments_oldest_first(self):
+        cli._ensure_dirs()
+        with gzip.open(f"{self.log_file}.2.gz", "wt", encoding="utf-8") as f:
+            f.write('{"n": 0}\n')
+        with open(f"{self.log_file}.1", "w", encoding="utf-8") as f:
+            f.write('{"n": 1}\n')
+        with open(self.log_file, "w", encoding="utf-8") as f:
+            f.write('{"n": 2}\n')
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["log", "--all"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.getvalue(),
+            '{"n": 0}\n{"n": 1}\n{"n": 2}\n',
+        )
+
+        # Default log still reads only the active file.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["log"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue(), '{"n": 2}\n')
 
     def test_cmd_log_lines_without_tail(self):
         cli._ensure_dirs()
@@ -847,10 +873,13 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
 
         with open(self.log_file) as f:
             records = [json.loads(line) for line in f]
-        self.assertEqual(len(records), 5)
+        # Sparse logging: grace entry, strayed alert, and stopped marker.
+        self.assertEqual(len(records), 3)
         self.assertEqual(sum(1 for r in records if r["alert"]), 1)
         self.assertTrue(any(r["state"] == "strayed" and r["alert"] for r in records))
         self.assertTrue(all("reason" in r and "on_task" in r and "alert" in r for r in records))
+        self.assertEqual([r["state"] for r in records], ["on_task", "strayed", "stopped"])
+        self.assertTrue(records[-1].get("inactive"))
 
     def test_start_on_task_stays_on_task_without_alerts(self):
         on_task = {
@@ -885,9 +914,12 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
 
         with open(self.log_file) as f:
             records = [json.loads(line) for line in f]
-        self.assertEqual(len(records), 5)
+        # One initial on-task log plus the stopped boundary marker.
+        self.assertEqual(len(records), 2)
         self.assertEqual(sum(1 for r in records if r["alert"]), 0)
-        self.assertTrue(all(r["state"] == "on_task" for r in records))
+        self.assertEqual(records[0]["state"], "on_task")
+        self.assertEqual(records[1]["state"], "stopped")
+        self.assertTrue(records[1].get("inactive"))
 
     def test_start_idle_skips_detector_and_log_updates(self):
         idle_sample = {
@@ -1209,9 +1241,9 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
 
         with open(self.log_file) as f:
             records = [json.loads(line) for line in f]
-        self.assertEqual(len(records), 4)
-        self.assertEqual([r["state"] for r in records], ["on_task", "on_task", "on_task", "strayed"])
-        self.assertEqual([r["alert"] for r in records], [False, False, False, True])
+        self.assertEqual(len(records), 3)
+        self.assertEqual([r["state"] for r in records], ["on_task", "strayed", "stopped"])
+        self.assertEqual([r["alert"] for r in records], [False, True, False])
 
     def test_start_ignores_own_pid_samples(self):
         on_task = {
@@ -1265,8 +1297,10 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
 
         with open(self.log_file) as f:
             records = [json.loads(line) for line in f]
-        self.assertEqual(len(records), 1)
+        self.assertEqual(len(records), 2)
         self.assertEqual(records[0]["title"], "python coding")
+        self.assertEqual(records[1]["state"], "stopped")
+        self.assertTrue(records[1].get("inactive"))
 
 
 class TestRules(_CliTempStateMixin, unittest.TestCase):
@@ -1423,12 +1457,12 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("Focus summary (last 1 day, 3 samples):", text)
-        self.assertIn("Focus rate:       60.0%", text)
-        self.assertIn("Focused time:     3s", text)
-        self.assertIn("Off-task time:    2s", text)
-        self.assertIn("Longest streak:   3s", text)
+        self.assertIn("Focus rate:       80.0%", text)
+        self.assertIn("Focused time:     4s", text)
+        self.assertIn("Off-task time:    1s", text)
+        self.assertIn("Longest streak:   4s", text)
         self.assertIn("Alerts:           1", text)
-        self.assertIn("Top distractions: firefox (2s)", text)
+        self.assertIn("Top distractions: firefox (1s)", text)
 
     def test_summary_week_and_custom_file(self):
         now = time.time()
@@ -1446,8 +1480,8 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(rc, 0)
         text = out.getvalue()
         self.assertIn("Focus summary (last 7 days, 2 samples):", text)
-        self.assertIn("Focus rate:       83.3%", text)
-        self.assertIn("Top distractions: steam (1s)", text)
+        self.assertIn("Focus rate:       100.0%", text)
+        self.assertIn("Top distractions: (none)", text)
         self.assertNotIn("vlc", text)
 
         out = io.StringIO()
@@ -1474,7 +1508,7 @@ class TestSummary(_CliTempStateMixin, unittest.TestCase):
         self.assertEqual(data["samples"], 3)
         self.assertEqual(data["on_task_samples"], 2)
         self.assertEqual(data["off_task_samples"], 1)
-        self.assertEqual(data["focus_pct"], 60.0)
+        self.assertEqual(data["focus_pct"], 80.0)
         self.assertEqual(data["alerts"], 1)
         self.assertEqual(data["top_distractions"], [["firefox", 1]])
         self.assertEqual(data["top_apps"], [["code", 2], ["firefox", 1]])
