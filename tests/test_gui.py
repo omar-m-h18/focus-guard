@@ -2104,7 +2104,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         row = rules_box.children[0]
         row_label, rm_btn = row.children
         self.assertEqual(row_label.label, "Trusted app: gimp")
-        self.assertEqual(rm_btn.get_accessible().name, "Remove Trusted app gimp")
+        self.assertEqual(rm_btn.get_accessible().name, "Remove trusted app: gimp")
 
         # Simulate clicking Remove
         rm_cbs = [cb for sig, cb in rm_btn.connected if sig == "clicked"]
@@ -3816,7 +3816,8 @@ class TestPersistenceFailures(_HeadlessGuiMixin, unittest.TestCase):
         scw = content.children[0]
         rules_box = scw.child
         add_row = content.children[1]
-        _kind_combo, rule_entry, add_btn = add_row.children
+        status_label = content.children[2]
+        _type_lbl, _kind_combo, _value_lbl, rule_entry, add_btn = add_row.children
         add_cb = [cb for sig, cb in add_btn.connected if sig == "clicked"][0]
         rule_entry.set_text("pytest")
 
@@ -3825,6 +3826,7 @@ class TestPersistenceFailures(_HeadlessGuiMixin, unittest.TestCase):
         ):
             add_cb(add_btn)
         self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertIn("Couldn't save rules", status_label.label)
         self.assertNotIn("pytest", app.rules.list_rules()["trusted_apps"])
 
         rm_btn = rules_box.children[0].children[1]
@@ -3834,6 +3836,7 @@ class TestPersistenceFailures(_HeadlessGuiMixin, unittest.TestCase):
         ):
             rm_cb(rm_btn)
         self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertIn("Couldn't save rules", status_label.label)
         self.assertIn("gimp", app.rules.list_rules()["trusted_apps"])
 
     def test_monitor_persist_error_warning_is_throttled(self):
@@ -3871,6 +3874,113 @@ class TestPersistenceFailures(_HeadlessGuiMixin, unittest.TestCase):
             self.assertEqual(app.feedback.label, "sentinel")
             app._on_sample(app._generation, sample)
             self.assertIn("Couldn't save Focus Guard data", app.feedback.label)
+
+
+class TestManageRulesDialog(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.rules_path = self._make_rules_path()
+
+    def test_labels_status_accessibility_and_empty_validation(self):
+        app = gui.App("python coding", 1.0, rules_path=self.rules_path)
+        app._on_manage_rules()
+        dlg = self.mocks["dialogs"][0]
+        content = dlg.get_content_area()
+        add_row = content.children[1]
+        status_label = content.children[2]
+        self.assertEqual(status_label.get_accessible().name, "Rules status")
+        self.assertTrue(status_label.get_accessible().description)
+
+        type_lbl, kind_combo, value_lbl, rule_entry, add_btn = add_row.children
+        self.assertEqual(type_lbl.label, "_Type:")
+        self.assertIs(type_lbl.mnemonic_widget, kind_combo)
+        self.assertEqual(value_lbl.label, "_Value:")
+        self.assertIs(value_lbl.mnemonic_widget, rule_entry)
+        self.assertEqual(kind_combo.get_accessible().name, "Rule type")
+        self.assertEqual(rule_entry.get_accessible().name, "Rule value")
+        self.assertEqual(add_btn.get_accessible().name, "Add rule")
+
+        add_cb = [cb for sig, cb in add_btn.connected if sig == "clicked"][0]
+        add_cb(add_btn)
+        self.assertEqual(status_label.label, "Enter a rule value")
+        self.assertEqual(app.feedback.label, "Enter a rule value")
+        self.assertGreater(rule_entry.grab_focus_calls, 0)
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+
+    def test_add_remove_update_status_and_restore_focus_and_scroll(self):
+        app = gui.App("python coding", 1.0, rules_path=self.rules_path)
+        app.rules.trust_app("gimp")
+        app.rules.flag_app("steam")
+        app.rules.trust_keyword("pytest")
+        app._on_manage_rules()
+
+        dlg = self.mocks["dialogs"][0]
+        content = dlg.get_content_area()
+        scw = content.children[0]
+        rules_box = scw.child
+        add_row = content.children[1]
+        status_label = content.children[2]
+        _type_lbl, kind_combo, _value_lbl, rule_entry, add_btn = add_row.children
+
+        rows = rules_box.children
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(
+            [r.children[1].get_accessible().name for r in rows],
+            [
+                "Remove trusted app: gimp",
+                "Remove flagged app: steam",
+                "Remove trusted keyword: pytest",
+            ],
+        )
+
+        adj = scw.get_vadjustment()
+        adj.set_upper(400.0)
+        adj.set_page_size(100.0)
+        adj.set_value(37.0)
+
+        rm_steam = rows[1].children[1]
+        steam_cb = [
+            cb for sig, cb in rm_steam.connected if sig == "clicked"
+        ][0]
+        steam_cb(rm_steam)
+        self.assertEqual(status_label.label, "Removed rule: steam")
+        self.assertEqual(app.feedback.label, "Removed rule: steam")
+        remaining_rows = rules_box.children
+        self.assertEqual(len(remaining_rows), 2)
+        # Next row (pytest) takes the removed row's index and focus.
+        self.assertGreaterEqual(
+            remaining_rows[1].children[1].grab_focus_calls, 1
+        )
+        self.assertEqual(adj.get_value(), 37.0)
+
+        rm_pytest = remaining_rows[1].children[1]
+        pytest_cb = [
+            cb for sig, cb in rm_pytest.connected if sig == "clicked"
+        ][0]
+        pytest_cb(rm_pytest)
+        self.assertEqual(status_label.label, "Removed rule: pytest")
+        last_row = rules_box.children
+        self.assertEqual(len(last_row), 1)
+        # No next row: previous row (gimp) gets focus.
+        self.assertGreaterEqual(last_row[0].children[1].grab_focus_calls, 1)
+
+        rm_gimp = last_row[0].children[1]
+        gimp_cb = [cb for sig, cb in rm_gimp.connected if sig == "clicked"][0]
+        gimp_cb(rm_gimp)
+        self.assertEqual(status_label.label, "Removed rule: gimp")
+        self.assertEqual(rules_box.children[0].label, "No custom rules saved yet.")
+        self.assertGreater(rule_entry.grab_focus_calls, 0)
+
+        before_focus = rule_entry.grab_focus_calls
+        kind_combo.set_active(2)  # Trust keyword
+        rule_entry.set_text("pytest")
+        add_cb = [cb for sig, cb in add_btn.connected if sig == "clicked"][0]
+        add_cb(add_btn)
+        self.assertEqual(status_label.label, "Added rule: pytest")
+        self.assertEqual(app.feedback.label, "Added rule: pytest")
+        self.assertGreater(rule_entry.grab_focus_calls, before_focus)
+        self.assertIn("pytest", app.rules.list_rules()["trusted_keywords"])
 
 
 class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
@@ -3963,6 +4073,46 @@ class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
         )
         self.assertFalse(restarted.hint_card.visible)
         self.assertTrue(restarted.hint_card.no_show_all)
+
+    def test_show_first_run_tips_restores_hint_and_persists(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        loaded["first_run_hint_dismissed"] = True
+        app = gui.App(
+            "python terminal",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=loaded,
+            settings_path=settings_path,
+        )
+        self.assertIn(app.show_hint_btn, app.settings_btn.get_popover().child.children)
+        self.assertEqual(
+            app.show_hint_btn.get_accessible().name, "Show first-run tips"
+        )
+        self.assertFalse(app.hint_card.visible)
+        show_cb = [
+            cb for sig, cb in app.show_hint_btn.connected if sig == "clicked"
+        ][0]
+        show_cb(app.show_hint_btn)
+        self.assertTrue(app.hint_card.visible)
+        self.assertFalse(app.hint_card.no_show_all)
+        self.assertFalse(
+            gui.settings_store.load_settings(settings_path)[
+                "first_run_hint_dismissed"
+            ]
+        )
+        self.assertEqual(app.feedback.label, "First-run tips shown")
+
+        # Compact mode still hides the hint until compact mode is turned off.
+        app.compact_btn.set_active(True)
+        app._on_compact_toggled(app.compact_btn)
+        self.assertFalse(app.hint_card.visible)
+        show_cb(app.show_hint_btn)
+        self.assertFalse(app.hint_card.visible)
+        app.compact_btn.set_active(False)
+        app._on_compact_toggled(app.compact_btn)
+        self.assertTrue(app.hint_card.visible)
 
     def test_compact_hides_hint_and_dismissal_wins_after_toggling(self):
         self.mocks = self._enter_gtk_patches(spawn_threads=False)
@@ -4432,7 +4582,7 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         scw = content.children[0]
         rules_box = scw.child
         add_row = content.children[1]
-        kind_combo, rule_entry, add_btn = add_row.children
+        _type_lbl, kind_combo, _value_lbl, rule_entry, add_btn = add_row.children
 
         kind_combo.set_active(2)  # Trust keyword
         rule_entry.set_text("pytest")

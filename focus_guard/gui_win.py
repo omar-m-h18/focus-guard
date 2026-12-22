@@ -599,6 +599,16 @@ class WinApp:
         delay_row.addWidget(self.grace_combo)
         pop_layout.addLayout(delay_row)
 
+        self.show_hint_btn = QtWidgets.QPushButton("Show first-run tips")
+        self.show_hint_btn.setToolTip("Show the first-run tips card again")
+        _set_accessible(
+            self.show_hint_btn,
+            name="Show first-run tips",
+            description="Show the first-run tips card again",
+        )
+        self.show_hint_btn.clicked.connect(self._on_show_hint)
+        pop_layout.addWidget(self.show_hint_btn)
+
         settings_action = QtWidgets.QWidgetAction(settings_menu)
         settings_action.setDefaultWidget(settings_container)
         settings_menu.addAction(settings_action)
@@ -1002,6 +1012,13 @@ class WinApp:
         self._hint_dismissed = True
         self._persist_setting("first_run_hint_dismissed", True)
         self._sync_hint_visibility()
+
+    def _on_show_hint(self, *_args):
+        self._hint_dismissed = False
+        persisted = self._persist_setting("first_run_hint_dismissed", False)
+        self._sync_hint_visibility()
+        if persisted:
+            self.feedback.setText("First-run tips shown")
 
     def _maybe_warn_persist_error(self, now_mono):
         """Throttled feedback when state/log persistence fails mid-session."""
@@ -1546,58 +1563,130 @@ class WinApp:
         scroll.setWidget(rules_container)
         layout.addWidget(scroll, 1)
 
+        status_label = QtWidgets.QLabel("")
+        status_label.setWordWrap(True)
+        _set_accessible(
+            status_label,
+            name="Rules status",
+            description="Status messages for rule changes",
+        )
+
         kind_labels = (
             ("trusted_apps", "Trusted app"),
             ("flagged_apps", "Flagged app"),
             ("trusted_keywords", "Trusted keyword"),
             ("flagged_keywords", "Flagged keyword"),
         )
+        remove_buttons = []
 
-        def rebuild():
+        def set_status(message):
+            status_label.setText(message)
+            self.feedback.setText(message)
+
+        def all_entries():
+            all_rules = self.rules.list_rules()
+            entries = []
+            for kind, prefix in kind_labels:
+                for val in all_rules.get(kind, ()):
+                    entries.append((kind, prefix, val))
+            return entries
+
+        def restore_scroll(pos):
+            rules_layout.activate()
+            rules_container.adjustSize()
+            value = int(pos)
+            if value <= 0:
+                return
+            bar = scroll.verticalScrollBar()
+
+            def apply_scroll():
+                try:
+                    max_value = bar.maximum()
+                    if max_value > 0:
+                        bar.setValue(min(value, max_value))
+                except RuntimeError:
+                    timer.stop()
+
+            old_timer = getattr(self, "_rules_scroll_timer", None)
+            if old_timer is not None:
+                try:
+                    old_timer.stop()
+                except RuntimeError:
+                    pass
+            timer = QtCore.QTimer(scroll)
+            timer.setInterval(10)
+            attempts = {"n": 0}
+
+            def tick():
+                attempts["n"] += 1
+                apply_scroll()
+                if attempts["n"] >= 15:
+                    timer.stop()
+
+            timer.timeout.connect(tick)
+            self._rules_scroll_timer = timer
+            timer.start()
+            apply_scroll()
+
+        def rebuild(focus_index=None, focus_entry=False):
+            saved_scroll = scroll.verticalScrollBar().value()
             while rules_layout.count():
                 item = rules_layout.takeAt(0)
                 w = item.widget()
                 if w is not None:
                     w.deleteLater()
-            all_rules = self.rules.list_rules()
-            has_any = False
-            for kind, prefix in kind_labels:
-                for val in all_rules.get(kind, ()):
-                    has_any = True
-                    row_widget = QtWidgets.QWidget()
-                    row = QtWidgets.QHBoxLayout(row_widget)
-                    row.setContentsMargins(0, 0, 0, 0)
-                    row.setSpacing(8)
-                    lbl = QtWidgets.QLabel(f"{prefix}: {val}")
-                    rm_btn = QtWidgets.QPushButton("Remove")
+            remove_buttons.clear()
+            entries = all_entries()
+            for row_index, (kind, prefix, val) in enumerate(entries):
+                row_widget = QtWidgets.QWidget()
+                row = QtWidgets.QHBoxLayout(row_widget)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(8)
+                lbl = QtWidgets.QLabel(f"{prefix}: {val}")
+                rm_btn = QtWidgets.QPushButton("Remove")
+                _set_accessible(
+                    rm_btn,
+                    name=f"Remove {prefix.lower()}: {val}",
+                    description=f"Remove {prefix.lower()} rule {val}",
+                )
 
-                    def on_remove_rule(_checked=False, k=kind, v=val):
-                        try:
-                            self.rules.remove_rule(k, v)
-                        except OSError as exc:
-                            self.feedback.setText(
-                                f"Couldn't save rules — {exc}"
-                            )
-                            rebuild()
-                            self._update_app_buttons()
-                            return
-                        self.feedback.setText(f"Removed rule: {v}")
-                        rebuild()
+                def on_remove_rule(_checked=False, k=kind, v=val, idx=row_index):
+                    try:
+                        self.rules.remove_rule(k, v)
+                    except OSError as exc:
+                        set_status(f"Couldn't save rules — {exc}")
+                        rebuild(focus_index=idx)
                         self._update_app_buttons()
-                        self._reevaluate_last_sample(
-                            reset_to_on_task=k.startswith("flagged_")
-                        )
+                        return
+                    set_status(f"Removed rule: {v}")
+                    remaining = len(all_entries())
+                    if remaining == 0:
+                        rebuild(focus_entry=True)
+                    else:
+                        rebuild(focus_index=min(idx, remaining - 1))
+                    self._update_app_buttons()
+                    self._reevaluate_last_sample(
+                        reset_to_on_task=k.startswith("flagged_")
+                    )
 
-                    rm_btn.clicked.connect(on_remove_rule)
-                    row.addWidget(lbl, 1)
-                    row.addWidget(rm_btn)
-                    rules_layout.addWidget(row_widget)
-            if not has_any:
+                rm_btn.clicked.connect(on_remove_rule)
+                remove_buttons.append(rm_btn)
+                row.addWidget(lbl, 1)
+                row.addWidget(rm_btn)
+                rules_layout.addWidget(row_widget)
+            if not entries:
                 rules_layout.addWidget(QtWidgets.QLabel("No custom rules saved yet."))
             rules_layout.addStretch(1)
+            restore_scroll(saved_scroll)
+            if focus_index is not None and remove_buttons:
+                idx = min(max(int(focus_index), 0), len(remove_buttons) - 1)
+                remove_buttons[idx].setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+            elif focus_entry:
+                rule_entry.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
 
         add_row = QtWidgets.QHBoxLayout()
         add_row.setSpacing(6)
+        type_lbl = QtWidgets.QLabel("Rule &type:")
         kind_combo = QtWidgets.QComboBox()
         for _key, action_label in (
             ("trusted_apps", "Trust app"),
@@ -1606,14 +1695,39 @@ class WinApp:
             ("flagged_keywords", "Flag keyword"),
         ):
             kind_combo.addItem(action_label)
+        type_lbl.setBuddy(kind_combo)
+        _set_accessible(
+            kind_combo,
+            name="Rule type",
+            description="Choose trust or flag for an app or keyword",
+        )
+
+        value_lbl = QtWidgets.QLabel("Rule &value:")
         rule_entry = QtWidgets.QLineEdit()
         rule_entry.setPlaceholderText("App name or keyword…")
+        value_lbl.setBuddy(rule_entry)
+        _set_accessible(
+            rule_entry,
+            name="Rule value",
+            description="Enter an app name or keyword to add",
+        )
+
         add_btn = QtWidgets.QPushButton("Add rule")
+        _set_accessible(
+            add_btn,
+            name="Add rule",
+            description="Add the rule value to the selected rule type",
+        )
 
         def on_add_rule():
             val = rule_entry.text().strip()
             idx = kind_combo.currentIndex()
-            if not val or idx < 0 or idx >= len(kind_labels):
+            if not val:
+                set_status("Enter a rule value")
+                rule_entry.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+                return
+            if idx < 0 or idx >= len(kind_labels):
+                set_status("Choose a rule type")
                 return
             kind_key, _prefix = kind_labels[idx]
             try:
@@ -1630,13 +1744,14 @@ class WinApp:
                     self.rules.remove_rule("trusted_keywords", val)
                     self.rules.flag_keyword(val)
             except OSError as exc:
-                self.feedback.setText(f"Couldn't save rules — {exc}")
+                set_status(f"Couldn't save rules — {exc}")
                 rebuild()
                 self._update_app_buttons()
+                rule_entry.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
                 return
             rule_entry.clear()
-            self.feedback.setText(f"Added rule: {val}")
-            rebuild()
+            set_status(f"Added rule: {val}")
+            rebuild(focus_entry=True)
             self._update_app_buttons()
             self._reevaluate_last_sample(
                 reset_to_on_task=kind_key.startswith("trusted_")
@@ -1644,10 +1759,13 @@ class WinApp:
 
         add_btn.clicked.connect(on_add_rule)
         rule_entry.returnPressed.connect(on_add_rule)
+        add_row.addWidget(type_lbl)
         add_row.addWidget(kind_combo)
+        add_row.addWidget(value_lbl)
         add_row.addWidget(rule_entry, 1)
         add_row.addWidget(add_btn)
         layout.addLayout(add_row)
+        layout.addWidget(status_label)
 
         close_box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Close

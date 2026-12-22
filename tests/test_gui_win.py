@@ -718,6 +718,193 @@ class TestWinApp(unittest.TestCase):
         self.assertTrue(restarted.hint_card.isHidden())
         self.assertFalse(restarted.hint_card.isVisible())
 
+    def test_first_run_hint_can_be_reshown_from_settings(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings_path = os.path.join(tmp.name, "settings.json")
+        loaded = dict(gui_win.settings_store.DEFAULTS)
+        app, _ = self._make_app(settings=loaded, settings_path=settings_path)
+        app.hint_dismiss_btn.click()
+        self.qt_app.processEvents()
+        self.assertTrue(app.hint_card.isHidden())
+
+        reloaded = gui_win.settings_store.load_settings(settings_path)
+        restarted, _ = self._make_app(
+            settings=reloaded, settings_path=settings_path
+        )
+        self.assertTrue(restarted.hint_card.isHidden())
+        self.assertEqual(restarted.show_hint_btn.text(), "Show first-run tips")
+        self.assertEqual(
+            restarted.show_hint_btn.accessibleName(), "Show first-run tips"
+        )
+        self.assertTrue(restarted.show_hint_btn.accessibleDescription())
+
+        restarted.show_hint_btn.click()
+        self.qt_app.processEvents()
+        self.assertFalse(restarted.hint_card.isHidden())
+        self.assertTrue(restarted.hint_card.isVisible())
+        self.assertFalse(
+            gui_win.settings_store.load_settings(settings_path)[
+                "first_run_hint_dismissed"
+            ]
+        )
+        self.assertEqual(restarted.feedback.text(), "First-run tips shown")
+
+        restarted.compact_btn.setChecked(True)
+        self.qt_app.processEvents()
+        self.assertTrue(restarted.hint_card.isHidden())
+        restarted.show_hint_btn.click()
+        self.qt_app.processEvents()
+        self.assertTrue(restarted.hint_card.isHidden())
+        restarted.compact_btn.setChecked(False)
+        self.qt_app.processEvents()
+        self.assertFalse(restarted.hint_card.isHidden())
+
+    def test_manage_rules_labels_validation_and_status(self):
+        app, _ = self._make_app()
+        app.rules.trust_app("gimp")
+
+        def fake_rules_exec(dlg):
+            combo = dlg.findChild(QtWidgets.QComboBox)
+            entry = dlg.findChild(QtWidgets.QLineEdit)
+            add_btn = next(
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Add rule"
+            )
+            type_lbl = next(
+                l for l in dlg.findChildren(QtWidgets.QLabel) if l.text() == "Rule &type:"
+            )
+            value_lbl = next(
+                l for l in dlg.findChildren(QtWidgets.QLabel) if l.text() == "Rule &value:"
+            )
+            self.assertIs(type_lbl.buddy(), combo)
+            self.assertIs(value_lbl.buddy(), entry)
+            self.assertEqual(combo.accessibleName(), "Rule type")
+            self.assertEqual(entry.accessibleName(), "Rule value")
+            self.assertEqual(add_btn.accessibleName(), "Add rule")
+            status = next(
+                l
+                for l in dlg.findChildren(QtWidgets.QLabel)
+                if l.accessibleName() == "Rules status"
+            )
+            self.assertTrue(status.accessibleDescription())
+
+            add_btn.click()
+            self.assertEqual(status.text(), "Enter a rule value")
+            self.assertEqual(app.feedback.text(), "Enter a rule value")
+            self.assertEqual(app.rules.list_rules()["trusted_apps"], ["gimp"])
+
+            entry.setText("pytest")
+            combo.setCurrentIndex(2)  # Trust keyword
+            add_btn.click()
+            self.assertEqual(status.text(), "Added rule: pytest")
+            self.assertEqual(app.feedback.text(), "Added rule: pytest")
+            self.assertEqual(entry.text(), "")
+            self.assertIn("pytest", app.rules.list_rules()["trusted_keywords"])
+
+            rm_btns = [
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Remove"
+            ]
+            names = {b.accessibleName() for b in rm_btns}
+            self.assertIn("Remove trusted app: gimp", names)
+            self.assertIn("Remove trusted keyword: pytest", names)
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_rules_exec):
+            app._on_manage_rules()
+
+    def test_manage_rules_focus_and_scroll_after_rebuild(self):
+        app, _ = self._make_app()
+        for i in range(20):
+            app.rules.trust_app(f"app{i:02d}")
+        results = {}
+
+        def fake_rules_exec(dlg):
+            dlg.show()
+            self.qt_app.processEvents()
+            scroll = dlg.findChild(QtWidgets.QScrollArea)
+            bar = scroll.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(40)
+            self.qt_app.processEvents()
+            results["started"] = bar.value()
+            self.assertGreater(results["started"], 0)
+
+            rm_btns = [
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Remove"
+            ]
+            rm_btns[5].click()
+            self.qt_app.sendPostedEvents(
+                None, QtCore.QEvent.Type.DeferredDelete
+            )
+            _pump_until(
+                self.qt_app,
+                lambda: bar.value() == results["started"]
+                and len(
+                    [
+                        b
+                        for b in dlg.findChildren(QtWidgets.QPushButton)
+                        if b.text() == "Remove"
+                    ]
+                )
+                == 19,
+            )
+            results["scroll"] = bar.value()
+            new_rm = [
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Remove"
+            ]
+            results["focused"] = new_rm[5].hasFocus() or (
+                dlg.focusWidget() is new_rm[5]
+            )
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_rules_exec):
+            app._on_manage_rules()
+        self.assertEqual(results["scroll"], results["started"])
+        self.assertTrue(results["focused"])
+
+    def test_manage_rules_focus_falls_back_to_entry_when_last_removed(self):
+        app, _ = self._make_app()
+        app.rules.trust_app("gimp")
+        results = {}
+
+        def fake_rules_exec(dlg):
+            dlg.show()
+            self.qt_app.processEvents()
+            entry = dlg.findChild(QtWidgets.QLineEdit)
+            rm_btn = next(
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Remove"
+            )
+            rm_btn.click()
+            self.qt_app.processEvents()
+            status = next(
+                l
+                for l in dlg.findChildren(QtWidgets.QLabel)
+                if l.accessibleName() == "Rules status"
+            )
+            results["entry_focus"] = entry.hasFocus() or (
+                dlg.focusWidget() is entry
+            )
+            results["status"] = status.text()
+            results["feedback"] = app.feedback.text()
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_rules_exec):
+            app._on_manage_rules()
+        self.assertTrue(results["entry_focus"])
+        self.assertEqual(results["status"], "Removed rule: gimp")
+        self.assertEqual(results["feedback"], "Removed rule: gimp")
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+
     def test_manage_rules_and_daily_summary_dialogs(self):
         app, tmpdir = self._make_app()
         log_file = os.path.join(tmpdir, "log.jsonl")

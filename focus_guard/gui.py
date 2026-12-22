@@ -645,6 +645,15 @@ class App:
         delay_row.pack_start(grace_lbl, False, False, 0)
         delay_row.pack_start(self.grace_combo, False, False, 0)
         pop_box.pack_start(delay_row, False, False, 0)
+        self.show_hint_btn = Gtk.Button(label="Show first-run tips")
+        self.show_hint_btn.set_tooltip_text("Show the first-run tips card again")
+        _set_accessible(
+            self.show_hint_btn,
+            name="Show first-run tips",
+            description="Show the first-run tips card again",
+        )
+        self.show_hint_btn.connect("clicked", self._on_show_hint)
+        pop_box.pack_start(self.show_hint_btn, False, False, 0)
         pop_box.show_all()
         settings_pop.add(pop_box)
         settings_btn.set_popover(settings_pop)
@@ -1091,6 +1100,14 @@ class App:
         self._hint_dismissed = True
         self._persist_setting("first_run_hint_dismissed", True)
         self._sync_hint_visibility()
+
+    def _on_show_hint(self, *_args):
+        self._hint_dismissed = False
+        persisted = self._persist_setting("first_run_hint_dismissed", False)
+        self._sync_hint_visibility()
+        if persisted:
+            self.feedback.set_label("First-run tips shown")
+        return False
 
     def _maybe_warn_persist_error(self, now_mono):
         """Throttled feedback when state/log persistence fails mid-session."""
@@ -1815,57 +1832,107 @@ class App:
         scw.add(rules_box)
         content.pack_start(scw, True, True, 0)
 
+        status_label = Gtk.Label(label="")
+        status_label.set_xalign(0.0)
+        status_label.set_line_wrap(True)
+        _set_accessible(
+            status_label,
+            name="Rules status",
+            description="Status messages for rule changes",
+        )
+
         kind_labels = (
             ("trusted_apps", "Trusted app"),
             ("flagged_apps", "Flagged app"),
             ("trusted_keywords", "Trusted keyword"),
             ("flagged_keywords", "Flagged keyword"),
         )
+        remove_buttons = []
 
-        def rebuild():
-            for child in list(rules_box.get_children()):
-                rules_box.remove(child)
+        def set_status(message):
+            status_label.set_label(message)
+            self.feedback.set_label(message)
+
+        def all_entries():
             all_rules = self.rules.list_rules()
-            has_any = False
+            entries = []
             for kind, prefix in kind_labels:
                 for val in all_rules.get(kind, ()):
-                    has_any = True
-                    row = Gtk.Box(
-                        orientation=Gtk.Orientation.HORIZONTAL, spacing=8
-                    )
-                    lbl = Gtk.Label(label=f"{prefix}: {val}")
-                    lbl.set_xalign(0.0)
-                    rm_btn = Gtk.Button(label="Remove")
-                    _set_accessible(rm_btn, name=f"Remove {prefix} {val}")
+                    entries.append((kind, prefix, val))
+            return entries
 
-                    def on_remove_rule(_b, k=kind, v=val):
-                        try:
-                            self.rules.remove_rule(k, v)
-                        except OSError as exc:
-                            self.feedback.set_label(
-                                f"Couldn't save rules — {exc}"
-                            )
-                            rebuild()
-                            self._update_app_buttons()
-                            return
-                        self.feedback.set_label(f"Removed rule: {v}")
-                        rebuild()
+        def current_scroll():
+            get_adj = getattr(scw, "get_vadjustment", None)
+            if not callable(get_adj):
+                return None
+            adj = get_adj()
+            return adj.get_value() if adj is not None else None
+
+        def restore_scroll(pos):
+            if pos is None:
+                return
+            get_adj = getattr(scw, "get_vadjustment", None)
+            if not callable(get_adj):
+                return
+            adj = get_adj()
+            if adj is not None:
+                adj.set_value(pos)
+
+        def rebuild(focus_index=None, focus_entry=False):
+            saved_scroll = current_scroll()
+            for child in list(rules_box.get_children()):
+                rules_box.remove(child)
+            remove_buttons.clear()
+            entries = all_entries()
+            for row_index, (kind, prefix, val) in enumerate(entries):
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                lbl = Gtk.Label(label=f"{prefix}: {val}")
+                lbl.set_xalign(0.0)
+                rm_btn = Gtk.Button(label="Remove")
+                _set_accessible(
+                    rm_btn,
+                    name=f"Remove {prefix.lower()}: {val}",
+                    description=f"Remove {prefix.lower()} rule {val}",
+                )
+
+                def on_remove_rule(_b, k=kind, v=val, idx=row_index):
+                    try:
+                        self.rules.remove_rule(k, v)
+                    except OSError as exc:
+                        set_status(f"Couldn't save rules — {exc}")
+                        rebuild(focus_index=idx)
                         self._update_app_buttons()
-                        self._reevaluate_last_sample(
-                            reset_to_on_task=k.startswith("flagged_")
-                        )
+                        return
+                    set_status(f"Removed rule: {v}")
+                    remaining = len(all_entries())
+                    if remaining == 0:
+                        rebuild(focus_entry=True)
+                    else:
+                        rebuild(focus_index=min(idx, remaining - 1))
+                    self._update_app_buttons()
+                    self._reevaluate_last_sample(
+                        reset_to_on_task=k.startswith("flagged_")
+                    )
 
-                    rm_btn.connect("clicked", on_remove_rule)
-                    row.pack_start(lbl, True, True, 0)
-                    row.pack_start(rm_btn, False, False, 0)
-                    rules_box.pack_start(row, False, False, 0)
-            if not has_any:
+                rm_btn.connect("clicked", on_remove_rule)
+                remove_buttons.append(rm_btn)
+                row.pack_start(lbl, True, True, 0)
+                row.pack_start(rm_btn, False, False, 0)
+                rules_box.pack_start(row, False, False, 0)
+            if not entries:
                 empty_lbl = Gtk.Label(label="No custom rules saved yet.")
                 empty_lbl.set_xalign(0.0)
                 rules_box.pack_start(empty_lbl, False, False, 0)
             rules_box.show_all()
+            restore_scroll(saved_scroll)
+            if focus_index is not None and remove_buttons:
+                idx = min(max(int(focus_index), 0), len(remove_buttons) - 1)
+                remove_buttons[idx].grab_focus()
+            elif focus_entry:
+                rule_entry.grab_focus()
 
         add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        kind_lbl = Gtk.Label.new_with_mnemonic("_Type:")
         kind_combo = Gtk.ComboBoxText()
         for _key, action_label in (
             ("trusted_apps", "Trust app"),
@@ -1875,14 +1942,39 @@ class App:
         ):
             kind_combo.append_text(action_label)
         kind_combo.set_active(0)
+        _set_accessible(
+            kind_combo,
+            name="Rule type",
+            description="Choose trust or flag for an app or keyword",
+        )
+        kind_lbl.set_mnemonic_widget(kind_combo)
+
+        rule_lbl = Gtk.Label.new_with_mnemonic("_Value:")
         rule_entry = Gtk.Entry()
         rule_entry.set_placeholder_text("App name or keyword…")
-        add_btn = Gtk.Button(label="Add rule")
+        _set_accessible(
+            rule_entry,
+            name="Rule value",
+            description="Enter an app name or keyword to add",
+        )
+        rule_lbl.set_mnemonic_widget(rule_entry)
+
+        add_btn = Gtk.Button.new_with_mnemonic("_Add rule")
+        _set_accessible(
+            add_btn,
+            name="Add rule",
+            description="Add the rule value to the selected rule type",
+        )
 
         def on_add_rule(*_btn_args):
             val = rule_entry.get_text().strip()
             idx = kind_combo.get_active()
-            if not val or idx < 0 or idx >= len(kind_labels):
+            if not val:
+                set_status("Enter a rule value")
+                rule_entry.grab_focus()
+                return
+            if idx < 0 or idx >= len(kind_labels):
+                set_status("Choose a rule type")
                 return
             kind_key, _prefix = kind_labels[idx]
             try:
@@ -1899,13 +1991,14 @@ class App:
                     self.rules.remove_rule("trusted_keywords", val)
                     self.rules.flag_keyword(val)
             except OSError as exc:
-                self.feedback.set_label(f"Couldn't save rules — {exc}")
+                set_status(f"Couldn't save rules — {exc}")
                 rebuild()
                 self._update_app_buttons()
+                rule_entry.grab_focus()
                 return
             rule_entry.set_text("")
-            self.feedback.set_label(f"Added rule: {val}")
-            rebuild()
+            set_status(f"Added rule: {val}")
+            rebuild(focus_entry=True)
             self._update_app_buttons()
             self._reevaluate_last_sample(
                 reset_to_on_task=kind_key.startswith("trusted_")
@@ -1913,10 +2006,13 @@ class App:
 
         add_btn.connect("clicked", on_add_rule)
         rule_entry.connect("activate", on_add_rule)
+        add_row.pack_start(kind_lbl, False, False, 0)
         add_row.pack_start(kind_combo, False, False, 0)
+        add_row.pack_start(rule_lbl, False, False, 0)
         add_row.pack_start(rule_entry, True, True, 0)
         add_row.pack_start(add_btn, False, False, 0)
         content.pack_start(add_row, False, False, 0)
+        content.pack_start(status_label, False, False, 0)
 
         rebuild()
         dialog.show_all()
