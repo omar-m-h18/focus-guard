@@ -4,6 +4,9 @@ Skips cleanly when PySide6 is not installed (e.g. standard Linux CI/dev),
 and runs under QT_QPA_PLATFORM=offscreen when PySide6 is available.
 """
 
+import contextlib
+import io
+import json
 import os
 import tempfile
 import threading
@@ -145,6 +148,67 @@ class TestWinApp(unittest.TestCase):
         self.assertIsNone(app_no_tray._tray)
         self.assertTrue(app_no_tray.win.isVisible())
 
+    def test_show_request_presents_minimized_window_and_ignores_stale(self):
+        app, tmpdir = self._make_app(tray_available=True, start_minimized=True)
+        app._activation_timer.stop()
+        request_path = os.path.join(tmpdir, "show.request")
+        with mock.patch.object(
+            gui_win.state, "DEFAULT_SHOW_REQUEST_FILE", request_path
+        ):
+            self.assertFalse(app.win.isVisible())
+            gui_win.state.request_show()
+            app._poll_show_request()
+            self.qt_app.processEvents()
+            self.assertTrue(app.win.isVisible())
+
+            app._hide_to_tray()
+            self.qt_app.processEvents()
+            self.assertFalse(app.win.isVisible())
+            with open(request_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {"pid": 1, "ts": app._started_at - 60.0},
+                    f,
+                )
+            app._poll_show_request()
+            self.qt_app.processEvents()
+            self.assertFalse(app.win.isVisible())
+            self.assertFalse(os.path.exists(request_path))
+
+    def test_main_when_lock_held_requests_show_and_returns_0(self):
+        loaded = dict(gui_win.settings_store.DEFAULTS)
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                gui_win.settings_store, "load_settings", return_value=loaded
+            ),
+            mock.patch.object(gui_win.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui_win.state, "request_show") as request_mock,
+            mock.patch.object(gui_win, "WinApp") as app_cls,
+            contextlib.redirect_stderr(err),
+        ):
+            rc = gui_win.main(["--task", "python"])
+        self.assertEqual(rc, 0)
+        request_mock.assert_called_once_with()
+        app_cls.assert_not_called()
+        self.assertEqual(err.getvalue(), "")
+
+        err2 = io.StringIO()
+        with (
+            mock.patch.object(
+                gui_win.settings_store, "load_settings", return_value=loaded
+            ),
+            mock.patch.object(gui_win.state, "acquire_lock", return_value=None),
+            mock.patch.object(
+                gui_win.state, "request_show", side_effect=OSError("read-only")
+            ),
+            mock.patch.object(gui_win, "WinApp") as app_cls,
+            contextlib.redirect_stderr(err2),
+        ):
+            rc = gui_win.main(["--task", "python"])
+        self.assertEqual(rc, 1)
+        app_cls.assert_not_called()
+        self.assertIn("another instance is already running", err2.getvalue())
+
     def test_settings_persistence_restores_and_saves(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -245,6 +309,7 @@ class TestWinApp(unittest.TestCase):
                 tray_available=True,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=False,
             )
 
@@ -279,6 +344,7 @@ class TestWinApp(unittest.TestCase):
                 tray_available=True,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=True,
             )
 

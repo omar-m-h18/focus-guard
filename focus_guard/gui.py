@@ -208,10 +208,12 @@ class App:
         settings=None,
         settings_path=None,
         start_minimized=False,
+        started_at=None,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
+        self._started_at = time.time() if started_at is None else float(started_at)
         self._hint_dismissed = bool(
             self._settings.get("first_run_hint_dismissed", False)
         )
@@ -739,6 +741,9 @@ class App:
         self._sample_timeout_id = GLib.timeout_add(
             int(interval * 1000), self._sample_cb
         )
+        self._activation_timeout_id = GLib.timeout_add(
+            400, self._poll_show_request
+        )
 
         self._tray = (
             self._init_tray() if Gdk.Screen.get_default() is not None else None
@@ -808,6 +813,14 @@ class App:
     @prev_state.setter
     def prev_state(self, value):
         self.monitor.prev_state = value
+
+    def _poll_show_request(self):
+        """Present the window when another launch asked this instance to show."""
+        if self._stopped:
+            return False
+        if state.consume_show_request(min_ts=self._started_at):
+            self._show_window()
+        return True
 
     def _sample_cb(self):
         if self._stopped:
@@ -1108,9 +1121,15 @@ class App:
             except Exception:
                 pass
             self._nudge = None
-        timeout_id = getattr(self, "_sample_timeout_id", None)
-        if timeout_id is not None:
-            self._sample_timeout_id = None
+        seen_sources = []
+        for attr in ("_sample_timeout_id", "_activation_timeout_id"):
+            timeout_id = getattr(self, attr, None)
+            if timeout_id is None:
+                continue
+            setattr(self, attr, None)
+            if any(timeout_id is seen for seen in seen_sources):
+                continue
+            seen_sources.append(timeout_id)
             try:
                 if (
                     not isinstance(timeout_id, int)
@@ -2275,13 +2294,18 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
+    started_at = time.time()
     lock_fd = state.acquire_lock()
     if lock_fd is None:
-        print(
-            "focus-guard-gui: another instance is already running",
-            file=sys.stderr,
-        )
-        return 1
+        try:
+            state.request_show()
+        except OSError:
+            print(
+                "focus-guard-gui: another instance is already running",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
     try:
         if not Gtk.init_check([])[0]:
             print(
@@ -2299,6 +2323,7 @@ def main(argv=None):
             settings=loaded,
             settings_path=settings_store.DEFAULT_SETTINGS_FILE,
             start_minimized=args.minimized,
+            started_at=started_at,
         )
         Gtk.main()
         return 0

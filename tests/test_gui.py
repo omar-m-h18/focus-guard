@@ -1058,6 +1058,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 grace_sec=12.0,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=False,
             )
             gtk_main.assert_called_once_with()
@@ -1081,6 +1082,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 grace_sec=30.0,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=False,
             )
 
@@ -1102,6 +1104,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 grace_sec=30.0,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=False,
             )
 
@@ -1139,6 +1142,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 grace_sec=45.0,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=False,
             )
 
@@ -1169,6 +1173,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 grace_sec=12.0,
                 settings=loaded,
                 settings_path=settings_path,
+                started_at=mock.ANY,
                 start_minimized=True,
             )
 
@@ -2192,6 +2197,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
     def test_on_destroy_guards_mark_stopped_source_remove_and_main_level(self):
         self.app._sample_timeout_id = 999999
+        self.app._activation_timeout_id = None
         self.mocks["source_remove"].reset_mock()
         self.mocks["main_quit"].reset_mock()
         self.mocks["main_level"].return_value = 0
@@ -3678,6 +3684,67 @@ class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(app.hint_card.visible)
 
 
+class TestShowRequestActivation(_HeadlessGuiMixin, unittest.TestCase):
+    def test_poll_show_request_presents_window_with_started_at_floor(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App(
+            "python terminal",
+            1.0,
+            rules_path=self._make_rules_path(),
+            started_at=123.0,
+        )
+        app.win.show_all.reset_mock()
+        with mock.patch.object(
+            gui.state, "consume_show_request", return_value=True
+        ) as consume_mock:
+            self.assertTrue(app._poll_show_request())
+        consume_mock.assert_called_once_with(min_ts=123.0)
+        app.win.show_all.assert_called_once_with()
+        app.win.present.assert_called_once_with()
+
+    def test_poll_show_request_without_request_does_not_present(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        app.win.reset_mock()
+        with mock.patch.object(
+            gui.state, "consume_show_request", return_value=False
+        ):
+            self.assertTrue(app._poll_show_request())
+        app.win.show_all.assert_not_called()
+
+    def test_poll_show_request_stops_when_destroyed(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        app._stopped = True
+        app.win.reset_mock()
+        with mock.patch.object(
+            gui.state, "consume_show_request", return_value=True
+        ) as consume_mock:
+            self.assertFalse(app._poll_show_request())
+        consume_mock.assert_not_called()
+        app.win.show_all.assert_not_called()
+
+    def test_minimized_gtk_window_restored_by_show_request(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        with mock.patch.object(
+            gui.App, "_init_tray", return_value={"kind": "status_icon"}
+        ), mock.patch.object(
+            gui.Gdk.Screen, "get_default", return_value=object()
+        ), mock.patch.object(
+            gui.state, "consume_show_request", return_value=True
+        ), mock.patch.object(gui.Gdk, "CURRENT_TIME", 0, create=True):
+            app = gui.App(
+                "python terminal",
+                1.0,
+                rules_path=self._make_rules_path(),
+                start_minimized=True,
+            )
+            app.win.reset_mock()
+            app._poll_show_request()
+        app.win.show_all.assert_called_once_with()
+        app.win.present_with_time.assert_called_once_with(0)
+
+
 class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
     def test_on_sample_writes_state_and_log_and_on_destroy_marks_stopped(self):
         self.mocks = self._enter_gtk_patches(spawn_threads=False)
@@ -3717,7 +3784,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
             st_after = json.load(f)
         self.assertEqual(st_after["status"], "stopped")
 
-    def test_main_returns_1_when_lock_already_held(self):
+    def test_main_when_lock_held_requests_show_and_returns_0(self):
         stderr = io.StringIO()
         loaded = dict(gui.settings_store.DEFAULTS)
         with (
@@ -3725,6 +3792,27 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
                 gui.settings_store, "load_settings", return_value=loaded
             ),
             mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui.state, "request_show") as request_mock,
+            mock.patch.object(gui, "App") as app_cls,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = gui.main(["--task", "python coding"])
+        self.assertEqual(rc, 0)
+        request_mock.assert_called_once_with()
+        app_cls.assert_not_called()
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_main_when_lock_held_and_show_request_fails_returns_1(self):
+        stderr = io.StringIO()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        with (
+            mock.patch.object(
+                gui.settings_store, "load_settings", return_value=loaded
+            ),
+            mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(
+                gui.state, "request_show", side_effect=OSError("read-only")
+            ),
             mock.patch.object(gui, "App") as app_cls,
             contextlib.redirect_stderr(stderr),
         ):

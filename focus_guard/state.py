@@ -19,6 +19,7 @@ DEFAULT_STATE_DIR = backend.default_state_dir()
 DEFAULT_STATE_FILE = os.path.join(DEFAULT_STATE_DIR, "state.json")
 DEFAULT_LOG_FILE = os.path.join(DEFAULT_STATE_DIR, "log.jsonl")
 DEFAULT_LOCK_FILE = os.path.join(DEFAULT_STATE_DIR, "focus-guard.lock")
+DEFAULT_SHOW_REQUEST_FILE = os.path.join(DEFAULT_STATE_DIR, "show.request")
 DEFAULT_MAX_LOG_BYTES = 1_048_576  # 1 MB active segment
 DEFAULT_LOG_HEARTBEAT_SEC = 15.0
 DEFAULT_LOG_RETENTION_DAYS = 7
@@ -89,6 +90,42 @@ def acquire_lock(lock_path=None):
             except OSError:
                 pass
         return None
+
+
+def request_show(path=None):
+    """Atomically ask the running GUI instance to present its window."""
+    _atomic_write_json(
+        path or DEFAULT_SHOW_REQUEST_FILE,
+        {"pid": os.getpid(), "ts": time.time()},
+    )
+
+
+def consume_show_request(path=None, min_ts=None):
+    """Consume and remove a show request; return True when it is actionable.
+
+    Requests with a timestamp older than *min_ts* (left over from a previous
+    session) and corrupt files are removed and ignored.
+    """
+    resolved = path or DEFAULT_SHOW_REQUEST_FILE
+    try:
+        with open(resolved, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return False
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        data = None
+    try:
+        os.unlink(resolved)
+    except OSError:
+        pass
+    if not isinstance(data, dict):
+        return False
+    ts = data.get("ts")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return False
+    if min_ts is not None and float(ts) < float(min_ts):
+        return False
+    return True
 
 
 def release_lock(lock_fd):

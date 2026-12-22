@@ -256,6 +256,45 @@ class TestStatePersistence(unittest.TestCase):
         self.assertNotIn("task", records[0])
         self.assertEqual(records[1]["task"], "write unit tests")
 
+    def test_request_show_roundtrip_and_consume_once(self):
+        request = os.path.join(self.tmp.name, "show.request")
+        state.request_show(request)
+        self.assertTrue(os.path.exists(request))
+        with open(request, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["pid"], os.getpid())
+        self.assertIsInstance(data["ts"], float)
+
+        self.assertTrue(state.consume_show_request(request))
+        self.assertFalse(os.path.exists(request))
+        self.assertFalse(state.consume_show_request(request))
+
+    def test_consume_show_request_removes_stale_and_corrupt_files(self):
+        request = os.path.join(self.tmp.name, "show.request")
+        state.request_show(request)
+        self.assertFalse(
+            state.consume_show_request(request, min_ts=time.time() + 60.0)
+        )
+        self.assertFalse(os.path.exists(request))
+
+        with open(request, "w", encoding="utf-8") as f:
+            f.write("not json")
+        self.assertFalse(state.consume_show_request(request))
+        self.assertFalse(os.path.exists(request))
+
+        with open(request, "w", encoding="utf-8") as f:
+            json.dump({"ts": True}, f)
+        self.assertFalse(state.consume_show_request(request))
+        self.assertFalse(os.path.exists(request))
+
+    def test_request_show_default_path_constant(self):
+        request = os.path.join(self.tmp.name, "default-show.request")
+        with mock.patch.object(state, "DEFAULT_SHOW_REQUEST_FILE", request):
+            state.request_show()
+            self.assertTrue(os.path.exists(request))
+            self.assertTrue(state.consume_show_request())
+            self.assertFalse(os.path.exists(request))
+
     def test_acquire_and_release_lock_contention(self):
         lock1 = state.acquire_lock(self.lock_file)
         self.assertIsNotNone(lock1)

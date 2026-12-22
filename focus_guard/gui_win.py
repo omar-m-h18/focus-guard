@@ -171,10 +171,12 @@ class WinApp:
         settings=None,
         settings_path=None,
         start_minimized=False,
+        started_at=None,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
+        self._started_at = time.time() if started_at is None else float(started_at)
         self._hint_dismissed = bool(
             self._settings.get("first_run_hint_dismissed", False)
         )
@@ -748,6 +750,11 @@ class WinApp:
         self._sample_timer.timeout.connect(self._sample_cb)
         self._sample_timer.start()
 
+        self._activation_timer = QtCore.QTimer(self.win)
+        self._activation_timer.setInterval(400)
+        self._activation_timer.timeout.connect(self._poll_show_request)
+        self._activation_timer.start()
+
     # -- Monitor pass-through properties ------------------------------
     @property
     def task_keywords(self):
@@ -1006,6 +1013,8 @@ class WinApp:
         self._quitting = True
         if getattr(self, "_sample_timer", None) is not None:
             self._sample_timer.stop()
+        if getattr(self, "_activation_timer", None) is not None:
+            self._activation_timer.stop()
         for q in (self._collect_q, self._alert_q):
             while True:
                 try:
@@ -1593,6 +1602,14 @@ class WinApp:
         dialog.exec()
 
     # -- Background workers -------------------------------------------
+    @QtCore.Slot()
+    def _poll_show_request(self):
+        """Present the window when another launch asked this instance to show."""
+        if self._stopped:
+            return
+        if state.consume_show_request(min_ts=self._started_at):
+            self._show_window()
+
     def _sample_cb(self):
         if self._stopped or self._paused or self._collecting:
             return
@@ -1994,13 +2011,18 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
+    started_at = time.time()
     lock_fd = state.acquire_lock()
     if lock_fd is None:
-        print(
-            "focus-guard-gui: another instance is already running",
-            file=sys.stderr,
-        )
-        return 1
+        try:
+            state.request_show()
+        except OSError:
+            print(
+                "focus-guard-gui: another instance is already running",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
     try:
         qt_app = QtWidgets.QApplication.instance()
         if qt_app is None:
@@ -2024,6 +2046,7 @@ def main(argv=None):
             settings=loaded,
             settings_path=settings_store.DEFAULT_SETTINGS_FILE,
             start_minimized=args.minimized,
+            started_at=started_at,
         )
         qt_app.aboutToQuit.connect(win_app.shutdown)
         qt_app.commitDataRequest.connect(win_app._on_commit_data_request)
