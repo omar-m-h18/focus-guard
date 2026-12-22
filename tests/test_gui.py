@@ -209,6 +209,7 @@ class _FakeEntry(_FakeWidget):
         super().__init__()
         self._text = ""
         self.placeholder_text = None
+        self.selection = None
 
     def set_text(self, text):
         self._text = text
@@ -218,6 +219,9 @@ class _FakeEntry(_FakeWidget):
 
     def set_placeholder_text(self, text):
         self.placeholder_text = text
+
+    def select_region(self, start, end):
+        self.selection = (start, end)
 
 
 class _FakeLabel(_FakeWidget):
@@ -1218,6 +1222,23 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
                 gtk_main.assert_not_called()
                 self.assertIn("--interval", err.getvalue())
 
+    def test_main_rejects_invalid_grace_before_lock_or_wayland(self):
+        for bad in ("-1", "nan", "inf", "-inf"):
+            with self.subTest(grace=bad):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(gui.wayland, "is_wayland_session") as wayland_mock,
+                    mock.patch.object(gui.state, "acquire_lock") as lock_mock,
+                    mock.patch.object(gui, "App") as app_cls,
+                    contextlib.redirect_stderr(err),
+                ):
+                    rc = gui.main(["--task", "python", f"--grace={bad}"])
+                self.assertEqual(rc, 1)
+                self.assertIn("--grace must be a finite number >= 0", err.getvalue())
+                wayland_mock.assert_not_called()
+                lock_mock.assert_not_called()
+                app_cls.assert_not_called()
+
     def test_main_returns_1_when_gtk_init_check_fails(self):
         lock_obj = object()
         err = io.StringIO()
@@ -1246,6 +1267,20 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(app.grace_sec, 30.0)
         self.assertEqual(app.detector.grace_sec, 30.0)
         self.assertEqual(app.grace_combo.get_active_text(), "30s")
+
+    def test_invalid_grace_values_normalize_to_default(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        for bad in (float("nan"), float("inf"), float("-inf"), -5.0, "bad", None):
+            with self.subTest(grace=bad):
+                app = gui.App(
+                    "python terminal",
+                    1.0,
+                    grace_sec=bad,
+                    rules_path=self._make_rules_path(),
+                )
+                self.assertEqual(app.grace_sec, 30.0)
+                self.assertEqual(app.detector.grace_sec, 30.0)
+                self.assertEqual(app.grace_combo.get_active_text(), "30s")
 
 
 class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
@@ -1436,6 +1471,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         handler = key_handlers[0]
 
         self.app.task_entry.set_text("unsaved edits")
+        self.app._on_task_entry_changed()
         non_escape = types.SimpleNamespace(keyval=gui.Gdk.KEY_a)
         self.assertFalse(handler(self.app.task_entry, non_escape))
         self.assertEqual(self.app.task_entry.get_text(), "unsaved edits")
@@ -1444,6 +1480,9 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(handler(self.app.task_entry, escape))
         self.assertEqual(self.app.task_entry.get_text(), "python terminal")
         self.assertEqual(self.app.feedback.label, "Edits reverted")
+
+        # Clean entry: Escape is not consumed so it can fall through to hide.
+        self.assertFalse(handler(self.app.task_entry, escape))
 
     def test_accel_group_wires_ctrl_q_and_ctrl_l(self):
         self.assertEqual(len(self.mocks["accel_groups"]), 1)
@@ -1467,6 +1506,10 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         before_focus = self.app.task_entry.grab_focus_calls
         self.assertTrue(cb_l(accel, self.app.win, key_l, mods_l))
         self.assertEqual(self.app.task_entry.grab_focus_calls, before_focus + 1)
+        self.assertEqual(
+            self.app.task_entry.selection,
+            (0, len(self.app.task_entry.get_text())),
+        )
 
 
 class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
@@ -2682,6 +2725,57 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         app.task_entry.set_text("rust cargo")
         app._apply_task(None)
         self.assertEqual(app.detector.grace_sec, 60.0)
+
+    def test_custom_grace_value_is_displayed_selected_and_applied(self):
+        app = gui.App(
+            "python terminal",
+            1.0,
+            grace_sec=10.0,
+            rules_path=self._make_rules_path(),
+        )
+        self.assertEqual(
+            app.grace_combo.items,
+            ["15s", "30s", "45s", "60s", "10s"],
+        )
+        self.assertEqual(app.grace_combo.get_active_text(), "10s")
+        self.assertEqual(app.grace_sec, 10.0)
+        self.assertEqual(app.detector.grace_sec, 10.0)
+
+        handler = [
+            cb for sig, cb in app.grace_combo.connected if sig == "changed"
+        ][0]
+        app.grace_combo.set_active(1)  # 30s preset
+        handler(app.grace_combo)
+        self.assertEqual(app.grace_sec, 30.0)
+        self.assertEqual(app.detector.grace_sec, 30.0)
+        self.assertEqual(app.feedback.label, "Alert delay set to 30s")
+
+    def test_unchanged_goal_does_not_reset_detector_or_grace(self):
+        app = gui.App(
+            "python terminal",
+            1.0,
+            grace_sec=60.0,
+            rules_path=self._make_rules_path(),
+        )
+        off_sample = {
+            "win_id": "0x1",
+            "title": "YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "idle_ms": 100,
+        }
+        app.monitor.step(off_sample, now_mono=100.0)
+        app.monitor.step(off_sample, now_mono=120.0)
+        detector = app.detector
+        off_since = detector._off_since
+        generation = app._generation
+        app.task_entry.set_text("  python terminal  ")
+        app._apply_task(None)
+        self.assertEqual(app.feedback.label, "Goal unchanged: python terminal")
+        self.assertIs(app.detector, detector)
+        self.assertEqual(app.detector._off_since, off_since)
+        self.assertEqual(app.detector.grace_sec, 60.0)
+        self.assertEqual(app._generation, generation)
 
     def test_css_applied_when_screen_present(self):
         fake_screen = object()
@@ -4091,11 +4185,11 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
 
         self.app.task_entry.set_text("   ")
         changed_cbs[0](self.app.task_entry)
-        self.assertFalse(self.app.apply_btn.sensitive)
-        self.assertNotIn(
+        self.assertTrue(self.app.apply_btn.sensitive)
+        self.assertIn(
             "suggested-action", self.app.apply_btn.get_style_context().classes
         )
-        self.assertEqual(self.app.feedback.label, "")
+        self.assertIn("Enter what you're working on", self.app.feedback.label)
 
         self.app.task_entry.set_text("rust compiler")
         changed_cbs[0](self.app.task_entry)

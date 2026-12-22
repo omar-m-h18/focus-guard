@@ -127,6 +127,82 @@ class TestWinApp(unittest.TestCase):
         self.assertEqual(gui_win.main(["--interval", "0"]), 1)
         self.assertEqual(gui_win.main(["--task", "!!!"]), 1)
 
+    def test_main_rejects_invalid_grace_before_lock_or_app(self):
+        for bad in ("-1", "nan", "inf", "-inf"):
+            with self.subTest(grace=bad):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(gui_win.state, "acquire_lock") as lock_mock,
+                    mock.patch.object(gui_win, "WinApp") as app_cls,
+                    contextlib.redirect_stderr(err),
+                ):
+                    rc = gui_win.main(["--task", "python", f"--grace={bad}"])
+                self.assertEqual(rc, 1)
+                self.assertIn("--grace must be a finite number >= 0", err.getvalue())
+                lock_mock.assert_not_called()
+                app_cls.assert_not_called()
+
+    def test_custom_grace_display_and_invalid_grace_normalization(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=10.0)
+        self.assertEqual(app.grace_combo.currentText(), "10s")
+        self.assertEqual(app.grace_combo.count(), 5)
+        self.assertEqual(app.grace_combo.currentData(), 10.0)
+        self.assertEqual(app.grace_sec, 10.0)
+        self.assertEqual(app.detector.grace_sec, 10.0)
+
+        app.grace_combo.setCurrentIndex(1)  # 30s preset
+        self.assertEqual(app.grace_sec, 30.0)
+        self.assertEqual(app.detector.grace_sec, 30.0)
+        self.assertEqual(app.feedback.text(), "Alert delay set to 30s")
+
+        for bad in (float("nan"), float("inf"), float("-inf"), -5.0):
+            with self.subTest(grace=bad):
+                bad_app, _ = self._make_app(
+                    task_keywords="python coding", grace_sec=bad
+                )
+                self.assertEqual(bad_app.grace_sec, 30.0)
+                self.assertEqual(bad_app.detector.grace_sec, 30.0)
+                self.assertEqual(bad_app.grace_combo.currentText(), "30s")
+
+    def test_unchanged_goal_does_not_reset_detector_or_grace(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=60.0)
+        off_sample = {
+            "win_id": "0x1",
+            "title": "YouTube",
+            "cls": "firefox",
+            "pid": 44,
+            "proc": "firefox",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app.monitor.step(off_sample, now_mono=100.0)
+        app.monitor.step(off_sample, now_mono=120.0)
+        detector = app.detector
+        off_since = detector._off_since
+        generation = app._generation
+
+        app.task_entry.setText("  python coding  ")
+        app._apply_task()
+        self.assertEqual(app.feedback.text(), "Goal unchanged: python coding")
+        self.assertIs(app.detector, detector)
+        self.assertEqual(app.detector._off_since, off_since)
+        self.assertEqual(app.detector.grace_sec, 60.0)
+        self.assertEqual(app._generation, generation)
+
+    def test_shortcuts_select_goal_and_clean_escape_hides_to_tray(self):
+        app, _ = self._make_app(task_keywords="python coding", tray_available=True)
+        app.task_entry.setText("rust cargo")
+        app._accel_focus_goal()
+        self.assertEqual(app.task_entry.selectedText(), "rust cargo")
+
+        # Restore clean text, then Escape should hide to tray (not consume in field).
+        app.task_entry.setText("python coding")
+        self.assertTrue(app.win.isVisible())
+        app._accel_escape()
+        self.qt_app.processEvents()
+        self.assertFalse(app.win.isVisible())
+
     def test_minimized_start_hides_with_tray_and_falls_back_without_tray(self):
         app, _ = self._make_app(tray_available=True, start_minimized=True)
         self.assertIsNotNone(app._tray)

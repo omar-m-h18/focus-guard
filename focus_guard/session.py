@@ -1,6 +1,9 @@
 """Shared UI-agnostic session constants and formatting helpers for focus-guard."""
 
+import math
+
 DEFAULT_TASK = "focus guard python terminal"
+DEFAULT_GRACE_SEC = 30.0
 RELEASES_URL = "https://github.com/omar-m-h18/focus-guard/releases/latest"
 GRACE_CHOICES = (15, 30, 45, 60)
 SNOOZE_CHOICES = (120, 300, 900)
@@ -19,6 +22,17 @@ FIRST_RUN_HINT_LINES = (
     "When it says you drifted, the 'Why?' line explains exactly what matched.",
 )
 FIRST_RUN_HINT_DISMISS = "Got it"
+
+
+def normalize_grace_sec(value, default=DEFAULT_GRACE_SEC):
+    """Return *value* as a finite non-negative float, else *default*."""
+    try:
+        sec = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(sec) or sec < 0.0:
+        return float(default)
+    return sec
 
 
 def format_duration(sec):

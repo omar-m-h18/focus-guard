@@ -49,18 +49,13 @@ from .session import (  # noqa: E402
     FIRST_RUN_HINT_DISMISS,
     FIRST_RUN_HINT_LINES,
     FIRST_RUN_HINT_TITLE,
+    GOAL_PRESETS,
+    GRACE_CHOICES,
+    MAX_ITEMS,
     RELEASES_URL,
-)
-
-MAX_ITEMS = 50
-SNOOZE_SEC = 300
-SNOOZE_CHOICES = (120, 300, 900)
-GRACE_CHOICES = (15, 30, 45, 60)
-GOAL_PRESETS = (
-    ("Coding", "python code terminal"),
-    ("Writing", "writing docs notes"),
-    ("Studying", "studying reading research"),
-    ("Terminal", "terminal shell cli"),
+    SNOOZE_CHOICES,
+    SNOOZE_SEC,
+    normalize_grace_sec,
 )
 _HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed")
 _CSS = b"""
@@ -210,7 +205,7 @@ class App:
         start_minimized=False,
         started_at=None,
     ):
-        self.grace_sec = max(0.0, float(grace_sec))
+        self.grace_sec = normalize_grace_sec(grace_sec)
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
         self._started_at = time.time() if started_at is None else float(started_at)
@@ -280,7 +275,7 @@ class App:
         win.add_accel_group(accel)
         for spec, cb in (
             ("<Control>q", self._on_destroy),
-            ("<Control>l", lambda *_: self.task_entry.grab_focus() or True),
+            ("<Control>l", self._accel_focus_goal),
             ("<Control>p", self._accel_toggle_pause),
             ("<Control>b", self._accel_toggle_break),
             ("<Control>m", self._accel_toggle_compact),
@@ -603,11 +598,16 @@ class App:
 
         grace_lbl = Gtk.Label.new_with_mnemonic("Nudge _delay:")
         self.grace_combo = Gtk.ComboBoxText()
-        for sec in GRACE_CHOICES:
-            self.grace_combo.append_text(f"{sec}s")
+        self._grace_values = [float(sec) for sec in GRACE_CHOICES]
+        if not any(
+            abs(value - self.grace_sec) < 1e-9 for value in self._grace_values
+        ):
+            self._grace_values.append(self.grace_sec)
+        for sec in self._grace_values:
+            self.grace_combo.append_text(f"{sec:g}s")
         closest_idx = min(
-            range(len(GRACE_CHOICES)),
-            key=lambda i: abs(GRACE_CHOICES[i] - self.grace_sec),
+            range(len(self._grace_values)),
+            key=lambda i: abs(self._grace_values[i] - self.grace_sec),
         )
         self.grace_combo.set_active(closest_idx)
         self.grace_combo.set_tooltip_text("Seconds off-task before alerting")
@@ -1046,6 +1046,13 @@ class App:
         self._set_pause_btn_active(target)
         if self._paused != target:
             self._on_pause_toggled(self.pause_btn)
+
+    def _accel_focus_goal(self, *_args):
+        self.task_entry.grab_focus()
+        select_region = getattr(self.task_entry, "select_region", None)
+        if callable(select_region):
+            select_region(0, len(self.task_entry.get_text()))
+        return True
 
     def _accel_toggle_pause(self, *_args):
         self._tray_toggle_pause()
@@ -1550,13 +1557,14 @@ class App:
 
     def _on_grace_changed(self, combo):
         idx = combo.get_active()
-        if idx < 0 or idx >= len(GRACE_CHOICES):
+        values = getattr(self, "_grace_values", GRACE_CHOICES)
+        if idx < 0 or idx >= len(values):
             return
-        sec = float(GRACE_CHOICES[idx])
+        sec = float(values[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
         self._persist_setting("grace_sec", sec)
-        self.feedback.set_label(f"Alert delay set to {int(sec)}s")
+        self.feedback.set_label(f"Alert delay set to {sec:g}s")
 
     def _clear_history(self, *_args):
         self.items.clear()
@@ -1566,7 +1574,7 @@ class App:
 
     def _sync_goal_dirty_state(self):
         current = self.task_entry.get_text().strip()
-        dirty = bool(current) and current != self._active_task_text
+        dirty = current != self._active_task_text
         self.apply_btn.set_sensitive(dirty)
         ctx_fn = getattr(self.apply_btn, "get_style_context", None)
         ctx = ctx_fn() if ctx_fn is not None else None
@@ -1577,7 +1585,12 @@ class App:
                 ctx.remove_class("suggested-action")
         if dirty:
             self._goal_dirty = True
-            self.feedback.set_label("Unsaved goal — press Enter to apply")
+            if current:
+                self.feedback.set_label("Unsaved goal — press Enter to apply")
+            else:
+                self.feedback.set_label(
+                    "Enter what you're working on, then press Enter to apply"
+                )
         elif self._goal_dirty:
             self._goal_dirty = False
             self.feedback.set_label("")
@@ -1587,6 +1600,8 @@ class App:
 
     def _on_task_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
+            if not self._goal_dirty:
+                return False
             self.task_entry.set_text(self.task_keywords)
             self._sync_goal_dirty_state()
             self.feedback.set_label("Edits reverted")
@@ -2311,6 +2326,14 @@ def main(argv=None):
     if not math.isfinite(args.interval) or args.interval <= 0:
         print(
             "focus-guard-gui: --interval must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 1
+    if args.grace is not None and (
+        not math.isfinite(args.grace) or args.grace < 0
+    ):
+        print(
+            "focus-guard-gui: --grace must be a finite number >= 0",
             file=sys.stderr,
         )
         return 1

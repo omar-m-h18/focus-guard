@@ -37,6 +37,7 @@ from .session import (
     SNOOZE_CHOICES,
     SNOOZE_SEC,
     format_session_text,
+    normalize_grace_sec,
     truncate_app_name,
 )
 
@@ -173,7 +174,7 @@ class WinApp:
         start_minimized=False,
         started_at=None,
     ):
-        self.grace_sec = max(0.0, float(grace_sec))
+        self.grace_sec = normalize_grace_sec(grace_sec)
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
         self._started_at = time.time() if started_at is None else float(started_at)
@@ -569,11 +570,16 @@ class WinApp:
         delay_row.setSpacing(8)
         grace_lbl = QtWidgets.QLabel("Nudge delay:")
         self.grace_combo = QtWidgets.QComboBox()
-        for sec in GRACE_CHOICES:
-            self.grace_combo.addItem(f"{sec}s", sec)
+        self._grace_values = [float(sec) for sec in GRACE_CHOICES]
+        if not any(
+            abs(value - self.grace_sec) < 1e-9 for value in self._grace_values
+        ):
+            self._grace_values.append(self.grace_sec)
+        for sec in self._grace_values:
+            self.grace_combo.addItem(f"{sec:g}s", sec)
         closest_idx = min(
-            range(len(GRACE_CHOICES)),
-            key=lambda i: abs(GRACE_CHOICES[i] - self.grace_sec),
+            range(len(self._grace_values)),
+            key=lambda i: abs(self._grace_values[i] - self.grace_sec),
         )
         self.grace_combo.setCurrentIndex(closest_idx)
         self.grace_combo.setToolTip("Seconds off-task before alerting")
@@ -1335,13 +1341,14 @@ class WinApp:
         self._persist_setting("sound", self.sound)
 
     def _on_grace_changed(self, idx):
-        if idx < 0 or idx >= len(GRACE_CHOICES):
+        values = getattr(self, "_grace_values", GRACE_CHOICES)
+        if idx < 0 or idx >= len(values):
             return
-        sec = float(GRACE_CHOICES[idx])
+        sec = float(values[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
         self._persist_setting("grace_sec", sec)
-        self.feedback.setText(f"Alert delay set to {int(sec)}s")
+        self.feedback.setText(f"Alert delay set to {sec:g}s")
 
     def _clear_history(self):
         self.items.clear()
@@ -1392,6 +1399,9 @@ class WinApp:
 
     def _apply_task(self):
         text = self.task_entry.text().strip()
+        if text == self.task_keywords:
+            self.feedback.setText(f"Goal unchanged: {text}")
+            return
         try:
             self.monitor.set_task(text)
         except ValueError:
@@ -2036,6 +2046,14 @@ def main(argv=None):
     if not math.isfinite(args.interval) or args.interval <= 0:
         print(
             "focus-guard-gui: --interval must be a finite number > 0",
+            file=sys.stderr,
+        )
+        return 1
+    if args.grace is not None and (
+        not math.isfinite(args.grace) or args.grace < 0
+    ):
+        print(
+            "focus-guard-gui: --grace must be a finite number >= 0",
             file=sys.stderr,
         )
         return 1
