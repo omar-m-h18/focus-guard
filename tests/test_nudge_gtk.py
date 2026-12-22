@@ -27,6 +27,14 @@ class _Widget:
         self._acc = _Acc()
         self.connected = []
         self.visible = True
+        self.sensitive = True
+        self.tooltip_text = None
+
+    def set_sensitive(self, sensitive):
+        self.sensitive = bool(sensitive)
+
+    def set_tooltip_text(self, text):
+        self.tooltip_text = text
 
     def get_style_context(self):
         return self._style
@@ -321,8 +329,20 @@ class TestNudgeWindow(unittest.TestCase):
         self.assertTrue(win._title.visible)
         self.assertEqual(win._back_btn.label, "Back to task")
         self.assertEqual(win._trust_btn.label, "Trust this app")
+        self.assertTrue(win._trust_btn.sensitive)
+        self.assertEqual(
+            win._trust_btn.tooltip_text,
+            "Always treat the active application as on-task",
+        )
+        self.assertEqual(win._trust_btn._acc.name, "Trust this app")
         self.assertEqual(win._break_btn.label, "Take a 5m break")
         self.assertEqual(win._win.moved, (100 + 1280 - 420 - 16, 50 + 16))
+
+        blocked = _sample_copy(blocked_keyword="youtube")
+        self.assertTrue(win.show_copy(blocked))
+        self.assertFalse(win._trust_btn.sensitive)
+        self.assertIn("youtube", win._trust_btn.tooltip_text)
+        self.assertEqual(win._trust_btn._acc.name, "Trust this app (blocked)")
 
         win.hide()
         self.assertFalse(win._visible)

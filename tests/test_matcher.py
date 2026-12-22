@@ -14,6 +14,7 @@ from focus_guard.matcher import (
     Evaluator,
     RuleStore,
     Task,
+    keyword_blocker,
     tokenize,
 )
 
@@ -515,6 +516,48 @@ class TestEvaluator(unittest.TestCase):
                 res = self.ev.evaluate(Task(goal), sample)
                 self.assertTrue(res["on_task"])
                 self.assertEqual(res["matched_by"], "goal_match")
+
+    def test_keyword_blocker_reports_untrustable_keyword_blocks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = RuleStore(os.path.join(tmpdir, "rules.json"))
+            yt_sample = {"proc": "firefox", "title": "YouTube"}
+            builtin = self.ev.evaluate(Task("python coding"), yt_sample)
+            self.assertEqual(builtin["blocked_kind"], "builtin_distraction")
+            self.assertEqual(builtin["blocked_value"], "youtube")
+            self.assertEqual(keyword_blocker(builtin), "youtube")
+
+            store.flag_keyword("hackernews")
+            flagged_kw = self.ev.evaluate(
+                Task("python coding"),
+                {"proc": "firefox", "title": "HackerNews"},
+                rules=store,
+            )
+            self.assertEqual(flagged_kw["blocked_kind"], "flagged_keyword")
+            self.assertEqual(flagged_kw["blocked_value"], "hackernews")
+            self.assertEqual(keyword_blocker(flagged_kw), "hackernews")
+
+            store.flag_app("notepad")
+            flagged_app = self.ev.evaluate(
+                Task("python coding"),
+                {"proc": "notepad.exe", "title": "Notes"},
+                rules=store,
+            )
+            self.assertEqual(flagged_app["blocked_kind"], "flagged_app")
+            self.assertEqual(flagged_app["blocked_value"], "notepad")
+            self.assertIsNone(keyword_blocker(flagged_app))
+
+            no_match = self.ev.evaluate(
+                Task("python coding"),
+                {"proc": "notepad.exe", "title": "Notes"},
+            )
+            self.assertIsNone(keyword_blocker(no_match))
+            self.assertIsNone(keyword_blocker(None))
+            self.assertIsNone(keyword_blocker({"blocked_kind": "builtin_distraction"}))
+            self.assertIsNone(
+                keyword_blocker(
+                    {"blocked_kind": "builtin_distraction", "blocked_value": "  "}
+                )
+            )
 
 
 if __name__ == "__main__":

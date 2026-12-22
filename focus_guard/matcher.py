@@ -211,13 +211,24 @@ class Evaluator:
     _SAMPLE_FIELDS = ("title", "cls", "proc", "cwd", "url")
 
     @staticmethod
-    def _result(on_task, score, reason, matched_by):
-        return {
+    def _result(
+        on_task,
+        score,
+        reason,
+        matched_by,
+        blocked_kind=None,
+        blocked_value=None,
+    ):
+        result = {
             "on_task": on_task,
             "score": score,
             "reason": reason,
             "matched_by": matched_by,
         }
+        if blocked_kind is not None:
+            result["blocked_kind"] = blocked_kind
+            result["blocked_value"] = blocked_value
+        return result
 
     @staticmethod
     def _normalize_app(name):
@@ -287,12 +298,22 @@ class Evaluator:
         for app in rule_dict.get("flagged_apps", ()) or ():
             if self._app_matches(app, app_names):
                 return self._result(
-                    False, 0.0, f"Flagged app: {app}", "user_rule"
+                    False,
+                    0.0,
+                    f"Flagged app: {app}",
+                    "user_rule",
+                    blocked_kind="flagged_app",
+                    blocked_value=app,
                 )
         for kw in rule_dict.get("flagged_keywords", ()) or ():
             if self._keyword_in_text(kw, combined_text, window_tokens):
                 return self._result(
-                    False, 0.0, f"Flagged keyword: {kw}", "user_rule"
+                    False,
+                    0.0,
+                    f"Flagged keyword: {kw}",
+                    "user_rule",
+                    blocked_kind="flagged_keyword",
+                    blocked_value=kw,
                 )
 
         # 3) Built-in distraction keywords (unless explicitly in goal or trusted_keywords)
@@ -307,6 +328,8 @@ class Evaluator:
                     0.0,
                     f"Distraction detected: {kw}",
                     "builtin_distraction",
+                    blocked_kind="builtin_distraction",
+                    blocked_value=kw,
                 )
 
         # 4) Trusted user rules (apps and keywords)
@@ -364,6 +387,26 @@ class Evaluator:
             f"'{label}' doesn't match goal '{goal_label}'",
             "no_match",
         )
+
+
+_KEYWORD_BLOCKER_KINDS = ("builtin_distraction", "flagged_keyword")
+
+
+def keyword_blocker(eval_result):
+    """Return the blocking keyword for evaluations app trust cannot override.
+
+    Built-in distraction keywords and flagged keywords outrank trusted apps,
+    so returning a keyword here means "Trust this app" would be misleading.
+    """
+    if not isinstance(eval_result, dict):
+        return None
+    if eval_result.get("blocked_kind") not in _KEYWORD_BLOCKER_KINDS:
+        return None
+    value = eval_result.get("blocked_value")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
 
 
 def _kappa(task, text):

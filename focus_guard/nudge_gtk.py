@@ -185,6 +185,16 @@ class NudgeWindow:
         _set_label_text(self._title, copy.window_title)
         _set_label_text(self._back_btn, copy.back_label)
         _set_label_text(self._trust_btn, copy.trust_label)
+        trust_enabled = bool(getattr(copy, "trust_enabled", True))
+        trust_hint = getattr(copy, "trust_hint", "") or (
+            "Always treat the active application as on-task"
+        )
+        self._trust_btn.set_sensitive(trust_enabled)
+        self._trust_btn.set_tooltip_text(trust_hint)
+        _set_accessible_name(
+            self._trust_btn,
+            copy.trust_label if trust_enabled else f"{copy.trust_label} (blocked)",
+        )
         _set_label_text(self._break_btn, copy.break_label)
         self._place_top_right()
         self._win.show_all()

@@ -152,6 +152,19 @@ class NudgeWindow(QtWidgets.QWidget):
         self._title.setVisible(bool(copy.window_title))
         self._back_btn.setText(copy.back_label)
         self._trust_btn.setText(copy.trust_label)
+        trust_enabled = bool(getattr(copy, "trust_enabled", True))
+        trust_hint = getattr(copy, "trust_hint", "") or (
+            "Always treat the active application as on-task"
+        )
+        self._trust_btn.setEnabled(trust_enabled)
+        self._trust_btn.setToolTip(trust_hint)
+        self._trust_btn.setAccessibleName(
+            copy.trust_label if trust_enabled else f"{copy.trust_label} (blocked)"
+        )
+        try:
+            self._trust_btn.setAccessibleDescription(trust_hint)
+        except Exception:
+            pass
         self._break_btn.setText(copy.break_label)
         self.adjustSize()
         self._place_top_right()

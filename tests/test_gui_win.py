@@ -494,10 +494,68 @@ class TestWinApp(unittest.TestCase):
             "idle_ms": 100,
         }
         app._on_sample(app._generation, sample)
+        self.assertFalse(app.trust_btn.isEnabled())
+        self.assertIn("(blocked)", app.trust_btn.text())
+        self.assertIn("youtube", app.trust_btn.toolTip())
+        self.assertIn("keyword", app.trust_btn.accessibleDescription())
         app.trust_btn.click()
-        self.assertIn("chrome.exe", app.rules.list_rules()["trusted_apps"])
+        app._on_trust_app()
+        app._on_trust_app("chrome.exe")
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+        self.assertIn("Blocked by keyword 'youtube'", app.feedback.text())
         self.assertIn(app.hero_state.text(), ("OFF TASK", "DISTRACTED"))
         self.assertIn("Distraction detected: youtube", app.why_label.text())
+
+        app.rules.trust_keyword("youtube")
+        app._reevaluate_last_sample(reset_to_on_task=True)
+        self.assertTrue(app.trust_btn.isEnabled())
+        self.assertNotIn("(blocked)", app.trust_btn.text())
+
+    def test_flagged_keyword_block_disables_trust_and_flagged_app_stays_trustable(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        app.rules.flag_keyword("forum")
+        app._on_sample(
+            app._generation,
+            {
+                "win_id": "0x125",
+                "title": "Off Topic Forum",
+                "cls": "firefox",
+                "pid": 43,
+                "proc": "firefox",
+                "cwd": None,
+                "url": None,
+                "idle_ms": 100,
+            },
+        )
+        self.assertFalse(app.trust_btn.isEnabled())
+        self.assertIn("(blocked)", app.trust_btn.text())
+        self.assertIn("forum", app.trust_btn.toolTip())
+        app._on_trust_app()
+        rules = app.rules.list_rules()
+        self.assertEqual(rules["trusted_apps"], [])
+        self.assertEqual(rules["flagged_keywords"], ["forum"])
+
+        app2, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        app2.rules.flag_app("firefox")
+        app2._on_sample(
+            app2._generation,
+            {
+                "win_id": "0x126",
+                "title": "Mozilla Firefox",
+                "cls": "firefox",
+                "pid": 44,
+                "proc": "firefox",
+                "cwd": None,
+                "url": None,
+                "idle_ms": 100,
+            },
+        )
+        self.assertTrue(app2.trust_btn.isEnabled())
+        self.assertNotIn("(blocked)", app2.trust_btn.text())
+        app2.trust_btn.click()
+        rules2 = app2.rules.list_rules()
+        self.assertIn("firefox", rules2["trusted_apps"])
+        self.assertEqual(rules2["flagged_apps"], [])
 
     def test_compact_hud_mode(self):
         app, _ = self._make_app()
@@ -881,6 +939,9 @@ class TestWinApp(unittest.TestCase):
         self.assertIn("Off task for", nudge._header.text())
         self.assertIn("youtube.com in chrome", nudge._app.text())
         self.assertEqual(nudge._break_btn.text(), "Take a 5m break")
+        self.assertFalse(nudge._trust_btn.isEnabled())
+        self.assertIn("youtube", nudge._trust_btn.toolTip())
+        self.assertEqual(nudge._trust_btn.accessibleName(), "Trust this app (blocked)")
         self.assertTrue(app._alert_q.empty())
 
         # Back to task dismisses the card and hides it.

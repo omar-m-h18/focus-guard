@@ -39,7 +39,7 @@ from . import (  # noqa: E402
     summary,
     wayland,
 )
-from .matcher import Task  # noqa: E402
+from .matcher import Task, keyword_blocker  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
 from .nudge import NudgeEpisode, build_nudge_copy  # noqa: E402
@@ -253,6 +253,7 @@ class App:
         self._collect_q = queue.Queue(maxsize=1)
         self._alert_q = queue.Queue()
         self._last_sample = None
+        self._last_result = None
         self._last_title = None
         self._last_hero_state = "READY"
         self._last_why_text = "Why: Waiting for active window…"
@@ -1222,16 +1223,22 @@ class App:
             return name
         return name[: max_len - 1] + "…"
 
+    def _current_keyword_blocker(self):
+        return keyword_blocker(getattr(self, "_last_result", None))
+
     def _update_app_buttons(self):
         app_name = self._current_app_name()
         has_app = bool(app_name)
+        blocker = self._current_keyword_blocker()
         if has_app:
             display = self._truncate_app_name(app_name)
             all_rules = self.rules.list_rules()
             low = app_name.lower()
             is_trusted = low in {r.lower() for r in all_rules.get("trusted_apps", ())}
             is_flagged = low in {r.lower() for r in all_rules.get("flagged_apps", ())}
-            if is_trusted:
+            if blocker:
+                self.trust_btn.set_label(f'_Trust "{display}" (blocked)')
+            elif is_trusted:
                 self.trust_btn.set_label(f'_Trust "{display}" (Trusted ✓)')
             else:
                 self.trust_btn.set_label(f'_Trust "{display}"')
@@ -1242,7 +1249,27 @@ class App:
         else:
             self.trust_btn.set_label("_Trust this app")
             self.flag_btn.set_label("_Flag as distraction")
-        self.trust_btn.set_sensitive(has_app)
+        if blocker:
+            hint = (
+                f"Blocked by keyword '{blocker}' — trusting the app can't "
+                "override it. Use Manage rules to trust the keyword or "
+                "change your goal."
+            )
+            self.trust_btn.set_tooltip_text(hint)
+            _set_accessible(
+                self.trust_btn,
+                name=f"Trust this app blocked by keyword {blocker}",
+                description=hint,
+            )
+        else:
+            self.trust_btn.set_tooltip_text(
+                "Always treat the active application as on-task"
+            )
+            _set_accessible(
+                self.trust_btn,
+                description="Trust the currently active application",
+            )
+        self.trust_btn.set_sensitive(has_app and not blocker)
         self.flag_btn.set_sensitive(has_app)
 
     def _set_hero_state(self, text):
@@ -1663,6 +1690,7 @@ class App:
                     show_banner=False,
                     show_grace=False,
                 )
+        self._last_result = None
         self._update_app_buttons()
         self.feedback.set_label(
             f"Goal set — matching: {', '.join(self.task.tokens)}"
@@ -1670,6 +1698,14 @@ class App:
 
     def _on_trust_app(self, *args):
         if self._stopped:
+            return False
+        blocker = self._current_keyword_blocker()
+        if blocker:
+            self.feedback.set_label(
+                f"Blocked by keyword '{blocker}' — trusting the app can't "
+                "override it. Use Manage rules to trust the keyword or "
+                "change your goal."
+            )
             return False
         app_name = (
             args[0]
@@ -1951,6 +1987,7 @@ class App:
             off_sec,
             alert_count=alert_count,
             break_seconds=self._selected_snooze_sec(),
+            blocked_keyword=keyword_blocker(res),
         )
 
     def _reevaluate_last_sample(self, reset_to_on_task=False):
@@ -1971,6 +2008,7 @@ class App:
             now_mono = time.monotonic()
         res = outcome["eval"]
         info = outcome["info"]
+        self._last_result = res
         if self._last_eval_ts is not None:
             dt = min(max(now_mono - self._last_eval_ts, 0.0), 5.0)
             if info["on_task"]:
@@ -2157,6 +2195,7 @@ class App:
             return False
         if kind == "no_window":
             self._last_sample = None
+            self._last_result = None
             self._last_eval_ts = None
             self._set_window("Window: (none)")
             self._update_app_buttons()

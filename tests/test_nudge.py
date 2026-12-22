@@ -111,6 +111,8 @@ class TestBuildNudgeCopy(unittest.TestCase):
         )
         self.assertEqual(copy.back_label, "Back to task")
         self.assertEqual(copy.trust_label, "Trust this app")
+        self.assertTrue(copy.trust_enabled)
+        self.assertEqual(copy.trust_hint, "")
         self.assertEqual(copy.break_label, "Take a 5m break")
         self.assertEqual(copy.toast_title, "Focus Guard — You've drifted")
         self.assertEqual(
@@ -119,6 +121,19 @@ class TestBuildNudgeCopy(unittest.TestCase):
             " · Distraction detected: youtube",
         )
         self.assertEqual(copy.toast_snooze_label, "Snooze 5m")
+
+    def test_keyword_blocked_copy_disables_trust_with_hint(self):
+        copy = nudge.build_nudge_copy(
+            self.SAMPLE,
+            "python terminal",
+            "Distraction detected: youtube",
+            72.0,
+            blocked_keyword="youtube",
+        )
+        self.assertFalse(copy.trust_enabled)
+        self.assertEqual(copy.trust_label, "Trust this app")
+        self.assertIn("youtube", copy.trust_hint)
+        self.assertIn("can't override", copy.trust_hint)
 
     def test_repeat_alert_and_break_duration_copy(self):
         copy = nudge.build_nudge_copy(

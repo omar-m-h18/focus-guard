@@ -20,7 +20,7 @@ from collections import deque
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import icons, settings as settings_store, signals, state, summary
-from .matcher import Task
+from .matcher import Task, keyword_blocker
 from .monitor import Monitor
 from .notifier import bell, notify_actionable
 from .nudge import NudgeEpisode, build_nudge_copy
@@ -218,6 +218,7 @@ class WinApp:
         self._collect_q = queue.Queue(maxsize=1)
         self._alert_q = queue.Queue()
         self._last_sample = None
+        self._last_result = None
         self._last_title = None
         self._last_hero_state = "READY"
         self._last_why_text = "Why: Waiting for active window…"
@@ -1053,25 +1054,52 @@ class WinApp:
         cls = (self._last_sample.get("cls") or "").strip()
         return proc or cls
 
+    def _current_keyword_blocker(self):
+        return keyword_blocker(getattr(self, "_last_result", None))
+
     def _update_app_buttons(self):
         app_name = self._current_app_name()
         has_app = bool(app_name)
+        blocker = self._current_keyword_blocker()
         if has_app:
             display = truncate_app_name(app_name)
             all_rules = self.rules.list_rules()
             low = app_name.lower()
             is_trusted = low in {r.lower() for r in all_rules.get("trusted_apps", ())}
             is_flagged = low in {r.lower() for r in all_rules.get("flagged_apps", ())}
-            self.trust_btn.setText(
-                f'Trust "{display}" (Trusted ✓)' if is_trusted else f'Trust "{display}"'
-            )
+            if blocker:
+                self.trust_btn.setText(f'Trust "{display}" (blocked)')
+            elif is_trusted:
+                self.trust_btn.setText(f'Trust "{display}" (Trusted ✓)')
+            else:
+                self.trust_btn.setText(f'Trust "{display}"')
             self.flag_btn.setText(
                 f'Flag "{display}" (Flagged)' if is_flagged else f'Flag "{display}"'
             )
         else:
             self.trust_btn.setText("Trust this app")
             self.flag_btn.setText("Flag as distraction")
-        self.trust_btn.setEnabled(has_app)
+        if blocker:
+            hint = (
+                f"Blocked by keyword '{blocker}' — trusting the app can't "
+                "override it. Use Manage rules to trust the keyword or "
+                "change your goal."
+            )
+            self.trust_btn.setToolTip(hint)
+            _set_accessible(
+                self.trust_btn,
+                name=f"Trust this app blocked by keyword {blocker}",
+                description=hint,
+            )
+        else:
+            self.trust_btn.setToolTip(
+                "Always treat the active application as on-task"
+            )
+            _set_accessible(
+                self.trust_btn,
+                description="Trust the currently active application",
+            )
+        self.trust_btn.setEnabled(has_app and not blocker)
         self.flag_btn.setEnabled(has_app)
 
     def _set_title_state(self, state_label):
@@ -1373,6 +1401,7 @@ class WinApp:
         self._persist_setting("task", self.task_keywords)
         self._generation += 1
         self._last_eval_ts = None
+        self._last_result = None
         self._sync_goal_dirty_state()
         self._update_preset_state()
         self.feedback.setText(f"Task updated: {text}")
@@ -1408,10 +1437,19 @@ class WinApp:
                 show_banner=False,
                 show_grace=False,
             )
+        self._update_app_buttons()
 
     @QtCore.Slot(str)
     def _on_trust_app(self, app_arg=""):
         if self._stopped:
+            return
+        blocker = self._current_keyword_blocker()
+        if blocker:
+            self.feedback.setText(
+                f"Blocked by keyword '{blocker}' — trusting the app can't "
+                "override it. Use Manage rules to trust the keyword or "
+                "change your goal."
+            )
             return
         app_name = app_arg.strip() if isinstance(app_arg, str) and app_arg.strip() else self._current_app_name()
         if not app_name:
@@ -1708,6 +1746,7 @@ class WinApp:
             off_sec,
             alert_count=alert_count,
             break_seconds=self._selected_snooze_sec(),
+            blocked_keyword=keyword_blocker(res),
         )
 
     def _reevaluate_last_sample(self, reset_to_on_task=False):
@@ -1728,6 +1767,7 @@ class WinApp:
             now_mono = time.monotonic()
         res = outcome["eval"]
         info = outcome["info"]
+        self._last_result = res
         if self._last_eval_ts is not None:
             dt = min(max(now_mono - self._last_eval_ts, 0.0), 5.0)
             if info["on_task"]:
@@ -1907,6 +1947,7 @@ class WinApp:
             return
         if kind == "no_window":
             self._last_sample = None
+            self._last_result = None
             self._last_eval_ts = None
             self.window_label.setText("Window: (none)")
             self._update_app_buttons()

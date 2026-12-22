@@ -1162,6 +1162,54 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertIn("  Tip: run 'focus-guard rules trust MyApp' to allow this app", out)
         self.assertEqual(out.count("Tip: run 'focus-guard rules trust"), 1)
 
+    def test_start_keyword_block_tip_suggests_trust_keyword(self):
+        sample = {
+            "win_id": "0x1",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "",
+            "url": "",
+            "idle_ms": 0,
+        }
+        outcomes = [
+            {
+                "kind": "evaluated",
+                "state_changed": False,
+                "trigger_alert": True,
+                "eval": {
+                    "on_task": False,
+                    "score": 0.0,
+                    "reason": "Distraction detected: youtube",
+                    "matched_by": "builtin_distraction",
+                    "blocked_kind": "builtin_distraction",
+                    "blocked_value": "youtube",
+                },
+                "info": {
+                    "state": "strayed",
+                    "on_task": False,
+                    "off_task_sec": 65.0,
+                    "reason": "Distraction detected: youtube",
+                    "alert": True,
+                    "alert_count": 2,
+                    "urgency": "critical",
+                },
+            },
+        ]
+        with mock.patch.object(cli.Monitor, "step", side_effect=outcomes):
+            rc, out, err, _notify_mock, _bell_mock = self._run_start(
+                ["start", "--task", "coding", "--grace", "1.0"],
+                [sample],
+                [1060.0],
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn(
+            "  Tip: run 'focus-guard rules trust-keyword youtube' to allow this keyword",
+            out,
+        )
+        self.assertNotIn("rules trust firefox", out)
+
     def test_start_escalation_trust_tip_quotes_spaces(self):
         sample = {"win_id": "0x1", "title": "Distraction", "cls": "chrome", "proc": "Google Chrome", "cwd": "", "url": "", "idle_ms": 0}
         outcomes = [

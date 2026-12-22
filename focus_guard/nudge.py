@@ -21,6 +21,8 @@ class NudgeCopy:
     toast_title: str
     toast_body: str
     toast_snooze_label: str
+    trust_enabled: bool = True
+    trust_hint: str = ""
 
 
 class NudgeEpisode:
@@ -128,6 +130,7 @@ def build_nudge_copy(
     off_task_sec,
     alert_count=1,
     break_seconds=300,
+    blocked_keyword=None,
 ):
     """Build the card copy and the fallback toast copy for a drift alert."""
     app_label = sample_app_label(sample)
@@ -147,6 +150,14 @@ def build_nudge_copy(
         toast_body = f"Still off task for {duration} · {app_label} · {short_why}"
     else:
         toast_body = f"{app_label} · off for {duration} · {short_why}"
+    blocker = str(blocked_keyword or "").strip()
+    trust_enabled = not bool(blocker)
+    trust_hint = (
+        f"Blocked by keyword '{blocker}' — trusting the app can't override it. "
+        "Use Manage rules to trust the keyword or change your goal."
+        if blocker
+        else ""
+    )
     return NudgeCopy(
         header=header,
         goal=f"Goal: {task_label}",
@@ -159,4 +170,6 @@ def build_nudge_copy(
         toast_title=toast_title,
         toast_body=toast_body,
         toast_snooze_label=f"Snooze {break_mins}m",
+        trust_enabled=trust_enabled,
+        trust_hint=trust_hint,
     )

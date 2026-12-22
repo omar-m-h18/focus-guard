@@ -16,7 +16,7 @@ import time
 
 from . import __version__, signals, state, summary, wayland
 from .backends import backend
-from .matcher import RuleStore, Task
+from .matcher import RuleStore, Task, keyword_blocker
 from .monitor import Monitor
 from .notifier import bell, notify
 
@@ -149,11 +149,18 @@ def cmd_start(args):
                     else:
                         print(f"[{time.strftime('%H:%M:%S')}] alert: {msg}")
                     if info.get("alert_count", 1) >= 2:
-                        app_name = (sample.get("proc") or sample.get("cls") or "").strip()
-                        if app_name:
+                        blocker = keyword_blocker(outcome.get("eval"))
+                        if blocker:
                             print(
-                                f"  Tip: run 'focus-guard rules trust {shlex.quote(app_name)}' to allow this app"
+                                "  Tip: run 'focus-guard rules trust-keyword "
+                                f"{shlex.quote(blocker)}' to allow this keyword"
                             )
+                        else:
+                            app_name = (sample.get("proc") or sample.get("cls") or "").strip()
+                            if app_name:
+                                print(
+                                    f"  Tip: run 'focus-guard rules trust {shlex.quote(app_name)}' to allow this app"
+                                )
                     if notify_on and not notify(
                         "focus-guard", msg, urgency=info.get("urgency", "normal")
                     ):

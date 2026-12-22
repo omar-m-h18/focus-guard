@@ -1659,6 +1659,94 @@ class TestTaskApplication(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(app.alert_banner.visible)
 
 
+class TestTrustPrecedence(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.app = gui.App("python coding", 1.0, rules_path=self._make_rules_path())
+
+    def _sample(self, **overrides):
+        sample = {
+            "win_id": "0x42",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "proc": "firefox",
+            "cwd": "/tmp",
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+        sample.update(overrides)
+        return sample
+
+    def test_builtin_keyword_block_disables_trust_and_handler_refuses(self):
+        sample = self._sample()
+        self.app._on_sample(self.app._generation, sample)
+
+        self.assertFalse(self.app.trust_btn.sensitive)
+        self.assertIn("(blocked)", self.app.trust_btn.label)
+        self.assertIn("youtube", self.app.trust_btn.tooltip_text)
+        self.assertIn(
+            "keyword", self.app.trust_btn.get_accessible().description
+        )
+        self.assertEqual(self.app.rules.list_rules()["trusted_apps"], [])
+
+        # Even a direct/stale callback cannot add the misleading app rule.
+        self.app._on_trust_app()
+        self.app._on_trust_app("firefox")
+        self.assertEqual(self.app.rules.list_rules()["trusted_apps"], [])
+        self.assertIn("Blocked by keyword 'youtube'", self.app.feedback.label)
+
+        # Trusting the keyword removes the blocker and re-enables app trust.
+        self.app.rules.trust_keyword("youtube")
+        self.app._reevaluate_last_sample(reset_to_on_task=True)
+        self.assertTrue(self.app.trust_btn.sensitive)
+        self.assertNotIn("(blocked)", self.app.trust_btn.label)
+
+    def test_flagged_keyword_block_disables_trust(self):
+        self.app.rules.flag_keyword("forum")
+        sample = self._sample(
+            title="Off Topic Forum",
+            url=None,
+            proc="firefox",
+            cls="firefox",
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.assertFalse(self.app.trust_btn.sensitive)
+        self.assertIn("(blocked)", self.app.trust_btn.label)
+        self.assertIn("forum", self.app.trust_btn.tooltip_text)
+
+        self.app._on_trust_app()
+        rules = self.app.rules.list_rules()
+        self.assertEqual(rules["trusted_apps"], [])
+        self.assertEqual(rules["flagged_keywords"], ["forum"])
+
+    def test_flagged_app_remains_trustable(self):
+        self.app.rules.flag_app("firefox")
+        sample = self._sample(title="Mozilla Firefox", url=None)
+        self.app._on_sample(self.app._generation, sample)
+        self.assertTrue(self.app.trust_btn.sensitive)
+        self.assertNotIn("(blocked)", self.app.trust_btn.label)
+
+        self.app._on_trust_app()
+        rules = self.app.rules.list_rules()
+        self.assertIn("firefox", rules["trusted_apps"])
+        self.assertEqual(rules["flagged_apps"], [])
+
+    def test_nudge_copy_is_disabled_for_keyword_block(self):
+        sample = self._sample()
+        res = {
+            "on_task": False,
+            "score": 0.0,
+            "reason": "Distraction detected: youtube",
+            "matched_by": "builtin_distraction",
+            "blocked_kind": "builtin_distraction",
+            "blocked_value": "youtube",
+        }
+        copy = self.app._build_nudge_copy(sample, res, 8.0, 1)
+        self.assertFalse(copy.trust_enabled)
+        self.assertIn("youtube", copy.trust_hint)
+
+
 class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
