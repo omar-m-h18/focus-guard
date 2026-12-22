@@ -69,11 +69,11 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.load_settings(self.path)["break_minutes"], 2)
 
     def test_corrupt_json_non_object_and_unreadable_fallback_to_defaults(self):
+        flat_path = os.path.join(self.tmpdir, "settings.json")
         for content in ("{not json", "", "[]", '"text"', "42"):
             with self.subTest(content=content):
-                with open(self.path.replace("nested/settings.json", "settings.json"), "w", encoding="utf-8") as f:
+                with open(flat_path, "w", encoding="utf-8") as f:
                     f.write(content)
-                flat_path = self.path.replace("nested/settings.json", "settings.json")
                 self.assertEqual(settings.load_settings(flat_path), settings.DEFAULTS)
 
         dir_path = os.path.join(self.tmpdir, "a-directory")
