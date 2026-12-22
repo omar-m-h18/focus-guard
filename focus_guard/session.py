@@ -12,6 +12,13 @@ GOAL_PRESETS = (
     ("Studying", "studying reading research"),
     ("Terminal", "terminal shell cli"),
 )
+FIRST_RUN_HINT_TITLE = "Three things to know"
+FIRST_RUN_HINT_LINES = (
+    "Type what you're working on, or pick a preset below — you can change it anytime.",
+    "Closing this window keeps Focus Guard running in the system tray. Use Quit (or Ctrl+Q) to stop it.",
+    "When it says you drifted, the 'Why?' line explains exactly what matched.",
+)
+FIRST_RUN_HINT_DISMISS = "Got it"
 
 
 def format_duration(sec):

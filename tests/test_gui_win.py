@@ -439,12 +439,14 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(app.preset_widget.isHidden())
         self.assertFalse(app.fb_widget.isHidden())
         self.assertFalse(app.expander_widget.isHidden())
+        self.assertFalse(app.hint_card.isHidden())
 
         app.compact_btn.setChecked(True)
         self.assertTrue(app._compact)
         self.assertTrue(app.preset_widget.isHidden())
         self.assertTrue(app.fb_widget.isHidden())
         self.assertTrue(app.expander_widget.isHidden())
+        self.assertTrue(app.hint_card.isHidden())
 
         app._accel_toggle_compact()
         self.assertFalse(app._compact)
@@ -452,6 +454,69 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(app.preset_widget.isHidden())
         self.assertFalse(app.fb_widget.isHidden())
         self.assertFalse(app.expander_widget.isHidden())
+        self.assertFalse(app.hint_card.isHidden())
+
+    def test_first_run_hint_copy_dismissal_and_persistence(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings_path = os.path.join(tmp.name, "settings.json")
+        loaded = dict(gui_win.settings_store.DEFAULTS)
+        app, _ = self._make_app(settings=loaded, settings_path=settings_path)
+        self.assertTrue(app.hint_card.isVisible())
+        self.assertTrue(app.hint_card.accessibleName())
+        self.assertTrue(app.hint_card.accessibleDescription())
+        self.assertEqual(app.hint_dismiss_btn.text(), "Got it")
+        self.assertEqual(app.hint_dismiss_btn.toolTip(), "Dismiss these first-run tips")
+        self.assertEqual(app.hint_dismiss_btn.accessibleName(), "Got it")
+        self.assertTrue(app.hint_dismiss_btn.accessibleDescription())
+        self.assertNotEqual(
+            app.hint_dismiss_btn.focusPolicy(),
+            QtCore.Qt.FocusPolicy.NoFocus,
+        )
+        widget = app.hint_dismiss_btn.nextInFocusChain()
+        for _ in range(20):
+            if widget.focusPolicy() != QtCore.Qt.FocusPolicy.NoFocus:
+                break
+            widget = widget.nextInFocusChain()
+        self.assertIs(widget, app.task_entry)
+
+        labels = [
+            lbl.text() for lbl in app.hint_card.findChildren(QtWidgets.QLabel)
+        ]
+        self.assertIn("Three things to know", labels)
+        self.assertIn(
+            "1. Type what you're working on, or pick a preset below — "
+            "you can change it anytime.",
+            labels,
+        )
+        self.assertIn(
+            "2. Closing this window keeps Focus Guard running in the system "
+            "tray. Use Quit (or Ctrl+Q) to stop it.",
+            labels,
+        )
+        self.assertIn(
+            "3. When it says you drifted, the 'Why?' line explains exactly "
+            "what matched.",
+            labels,
+        )
+
+        app.hint_dismiss_btn.click()
+        self.qt_app.processEvents()
+        self.assertFalse(app.hint_card.isVisible())
+        self.assertTrue(app.hint_card.isHidden())
+        saved = gui_win.settings_store.load_settings(settings_path)
+        self.assertIs(saved["first_run_hint_dismissed"], True)
+
+        app.compact_btn.setChecked(True)
+        app.compact_btn.setChecked(False)
+        self.assertFalse(app.hint_card.isVisible())
+
+        reloaded = gui_win.settings_store.load_settings(settings_path)
+        restarted, _ = self._make_app(
+            settings=reloaded, settings_path=settings_path
+        )
+        self.assertTrue(restarted.hint_card.isHidden())
+        self.assertFalse(restarted.hint_card.isVisible())
 
     def test_manage_rules_and_daily_summary_dialogs(self):
         app, tmpdir = self._make_app()
@@ -668,6 +733,8 @@ class TestWinApp(unittest.TestCase):
         app, _ = self._make_app()
         named = [
             app.win,
+            app.hint_card,
+            app.hint_dismiss_btn,
             app.task_entry,
             app.compact_btn,
             app.hero_state,
@@ -688,6 +755,8 @@ class TestWinApp(unittest.TestCase):
             with self.subTest(widget=type(widget).__name__):
                 self.assertTrue(widget.accessibleName())
         described = [
+            app.hint_card,
+            app.hint_dismiss_btn,
             app.task_entry,
             app.apply_btn,
             app.compact_btn,

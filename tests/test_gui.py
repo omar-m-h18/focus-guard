@@ -3540,6 +3540,118 @@ class TestSettingsPersistence(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(app._settings["notify"])
 
 
+class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
+    def _make_settings_path(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return os.path.join(tmp.name, "settings.json")
+
+    def test_hint_visible_by_default_with_copy_and_accessibility(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        self.assertTrue(app.hint_card.visible)
+        self.assertIn("fg-hint", app.hint_card.get_style_context().classes)
+        self.assertEqual(app.hint_card.get_accessible().name, "First-run tips")
+        self.assertTrue(app.hint_card.get_accessible().description)
+
+        self.assertTrue(app.hint_dismiss_btn.can_focus)
+        self.assertEqual(app.hint_dismiss_btn.label, "Got it")
+        self.assertEqual(
+            app.hint_dismiss_btn.tooltip_text, "Dismiss these first-run tips"
+        )
+        self.assertEqual(app.hint_dismiss_btn.get_accessible().name, "Got it")
+        self.assertTrue(app.hint_dismiss_btn.get_accessible().description)
+
+        labels = [lbl.label for lbl in self.mocks["labels"]]
+        self.assertIn("Three things to know", labels)
+        self.assertIn(
+            "1. Type what you're working on, or pick a preset below — "
+            "you can change it anytime.",
+            labels,
+        )
+        self.assertIn(
+            "2. Closing this window keeps Focus Guard running in the system "
+            "tray. Use Quit (or Ctrl+Q) to stop it.",
+            labels,
+        )
+        self.assertIn(
+            "3. When it says you drifted, the 'Why?' line explains exactly "
+            "what matched.",
+            labels,
+        )
+
+    def test_hint_hidden_when_saved_dismissed(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        loaded["first_run_hint_dismissed"] = True
+        app = gui.App(
+            "python terminal",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=loaded,
+            settings_path=settings_path,
+        )
+        self.assertFalse(app.hint_card.visible)
+        self.assertTrue(app.hint_card.no_show_all)
+
+    def test_dismiss_hides_persists_and_survives_restart(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        app = gui.App(
+            "python terminal",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=loaded,
+            settings_path=settings_path,
+        )
+        self.assertTrue(app.hint_card.visible)
+        dismiss_cbs = [
+            cb for sig, cb in app.hint_dismiss_btn.connected if sig == "clicked"
+        ]
+        self.assertEqual(len(dismiss_cbs), 1)
+        dismiss_cbs[0](app.hint_dismiss_btn)
+        self.assertFalse(app.hint_card.visible)
+        self.assertTrue(app.hint_card.no_show_all)
+        self.assertTrue(
+            gui.settings_store.load_settings(settings_path)[
+                "first_run_hint_dismissed"
+            ]
+        )
+
+        reloaded = gui.settings_store.load_settings(settings_path)
+        restarted = gui.App(
+            "python terminal",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=reloaded,
+            settings_path=settings_path,
+        )
+        self.assertFalse(restarted.hint_card.visible)
+        self.assertTrue(restarted.hint_card.no_show_all)
+
+    def test_compact_hides_hint_and_dismissal_wins_after_toggling(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        app = gui.App("python terminal", 1.0, rules_path=self._make_rules_path())
+        self.assertTrue(app.hint_card.visible)
+
+        app.compact_btn.set_active(True)
+        app._on_compact_toggled(app.compact_btn)
+        self.assertFalse(app.hint_card.visible)
+        app.compact_btn.set_active(False)
+        app._on_compact_toggled(app.compact_btn)
+        self.assertTrue(app.hint_card.visible)
+
+        app._on_dismiss_hint()
+        self.assertFalse(app.hint_card.visible)
+        app.compact_btn.set_active(True)
+        app._on_compact_toggled(app.compact_btn)
+        app.compact_btn.set_active(False)
+        app._on_compact_toggled(app.compact_btn)
+        self.assertFalse(app.hint_card.visible)
+
+
 class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
     def test_on_sample_writes_state_and_log_and_on_destroy_marks_stopped(self):
         self.mocks = self._enter_gtk_patches(spawn_threads=False)
@@ -3815,7 +3927,12 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app._tray_show_item.label, "Hide Window")
 
     def test_hero_card_anchors_alert_banner_and_updates_semantic_icons(self):
-        hero_frame = self.mocks["frames"][0]
+        hero_frame = next(
+            frame
+            for frame in self.mocks["frames"]
+            if self.app.grace_bar
+            in getattr(getattr(frame, "child", None), "children", ())
+        )
         hero_box = hero_frame.child
         self.assertIn(self.app.alert_banner, hero_box.children)
         self.assertGreater(
@@ -4249,18 +4366,21 @@ class TestVisualDesignImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.preset_row.visible)
         self.assertTrue(self.app.fb_row.visible)
         self.assertTrue(self.app.expander.visible)
+        self.assertTrue(self.app.hint_card.visible)
 
         self.assertTrue(by_key[(km, mm)](accel, self.app.win, km, mm))
         self.assertTrue(self.app.compact_btn.get_active())
         self.assertFalse(self.app.preset_row.visible)
         self.assertFalse(self.app.fb_row.visible)
         self.assertFalse(self.app.expander.visible)
+        self.assertFalse(self.app.hint_card.visible)
 
         self.app.compact_btn.set_active(False)
         self.app._on_compact_toggled(self.app.compact_btn)
         self.assertTrue(self.app.preset_row.visible)
         self.assertTrue(self.app.fb_row.visible)
         self.assertTrue(self.app.expander.visible)
+        self.assertTrue(self.app.hint_card.visible)
 
     def test_summary_dialog_uses_monospace_labels(self):
         self.app._on_show_summary()

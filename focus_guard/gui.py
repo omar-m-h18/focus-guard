@@ -37,7 +37,13 @@ from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
 from .nudge import NudgeEpisode, build_nudge_copy  # noqa: E402
 from .nudge_gtk import NudgeWindow  # noqa: E402
-from .session import DEFAULT_TASK, RELEASES_URL  # noqa: E402
+from .session import (  # noqa: E402
+    DEFAULT_TASK,
+    FIRST_RUN_HINT_DISMISS,
+    FIRST_RUN_HINT_LINES,
+    FIRST_RUN_HINT_TITLE,
+    RELEASES_URL,
+)
 
 MAX_ITEMS = 50
 SNOOZE_SEC = 300
@@ -108,6 +114,14 @@ progressbar.fg-strayed-bar progress {
     color: #ffffff;
     padding: 8px 10px;
     border-radius: 6px;
+    font-weight: 600;
+}
+.fg-hint {
+    background-color: alpha(@theme_fg_color, 0.05);
+    border: 1px solid @borders;
+    border-radius: 8px;
+}
+.fg-hint-title {
     font-weight: 600;
 }
 .fg-nudge-window {
@@ -191,6 +205,9 @@ class App:
         self.grace_sec = max(0.0, float(grace_sec))
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
+        self._hint_dismissed = bool(
+            self._settings.get("first_run_hint_dismissed", False)
+        )
         if rules_path is not None:
             rules_dir = os.path.dirname(rules_path)
             if state_file is None:
@@ -266,6 +283,51 @@ class App:
         self._vbox = vbox
         vbox.set_border_width(12)
         win.add(vbox)
+
+        # first-run hint card (inline, dismissible; hidden in Compact HUD)
+        hint_frame = Gtk.Frame()
+        hint_frame.set_shadow_type(Gtk.ShadowType.NONE)
+        _add_style_class(hint_frame, "fg-hint")
+        self.hint_card = hint_frame
+        _set_accessible(
+            hint_frame,
+            name="First-run tips",
+            description=(
+                "Three quick tips for setting a goal, running in the tray, "
+                "and reading drift explanations"
+            ),
+        )
+        hint_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hint_box.set_border_width(10)
+        hint_title = Gtk.Label(label=FIRST_RUN_HINT_TITLE)
+        hint_title.set_xalign(0.0)
+        hint_title.set_line_wrap(True)
+        hint_title.set_can_focus(False)
+        _add_style_class(hint_title, "fg-hint-title")
+        _set_accessible(hint_title, name="First-run tips heading")
+        hint_box.pack_start(hint_title, False, False, 0)
+        for index, text in enumerate(FIRST_RUN_HINT_LINES, start=1):
+            line = Gtk.Label(label=f"{index}. {text}")
+            line.set_xalign(0.0)
+            line.set_line_wrap(True)
+            line.set_selectable(True)
+            line.set_can_focus(False)
+            hint_box.pack_start(line, False, False, 0)
+        hint_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hint_dismiss = Gtk.Button(label=FIRST_RUN_HINT_DISMISS)
+        hint_dismiss.set_tooltip_text("Dismiss these first-run tips")
+        _set_accessible(
+            hint_dismiss,
+            name=FIRST_RUN_HINT_DISMISS,
+            description="Dismiss the first-run tips card",
+        )
+        hint_dismiss.connect("clicked", self._on_dismiss_hint)
+        self.hint_dismiss_btn = hint_dismiss
+        hint_actions.pack_end(hint_dismiss, False, False, 0)
+        hint_box.pack_start(hint_actions, False, False, 0)
+        hint_frame.add(hint_box)
+        vbox.pack_start(hint_frame, False, False, 0)
+        self._sync_hint_visibility()
 
         # goal row
         hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -983,6 +1045,20 @@ class App:
             self._on_compact_toggled(self.compact_btn)
         return True
 
+    def _sync_hint_visibility(self):
+        """Show the first-run hint only when not dismissed or in Compact HUD."""
+        show = (not self._hint_dismissed) and (not self._compact)
+        self.hint_card.set_no_show_all(not show)
+        if show:
+            self.hint_card.show()
+        else:
+            self.hint_card.hide()
+
+    def _on_dismiss_hint(self, *_args):
+        self._hint_dismissed = True
+        self._persist_setting("first_run_hint_dismissed", True)
+        self._sync_hint_visibility()
+
     def _on_compact_toggled(self, btn):
         if self._updating_compact_btn:
             return
@@ -993,6 +1069,7 @@ class App:
                 widget.hide()
             else:
                 widget.show()
+        self._sync_hint_visibility()
 
     def _on_expander_toggled(self, exp, _param=None):
         expanded = bool(exp.get_expanded())

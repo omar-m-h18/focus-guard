@@ -176,6 +176,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Autostart**: on Windows, ticking **Start Focus Guard automatically when signing in to Windows** in the installer runs `focus-guard-gui.exe --minimized`. On Linux, `./install.sh --autostart` writes `~/.config/autostart/focus-guard.desktop` running `focus-guard-gui --minimized`; `./uninstall.sh` removes it. The `.deb` and Arch packages do not enable autostart automatically.
 
 - **Hero status card**: Live state pill (`READY`, `ON TASK`, `OFF TASK`, `DISTRACTED`, `PAUSED`, `SNOOZED`, `IDLE — PAUSED`, `NO ACTIVE WINDOW`), active window/process, color-coded grace/recovery bar, and plain-English `"Why?"` reason.
+- **First-run tips**: a fresh launch shows a compact, dismissible **Three things to know** card (set a goal or pick a preset, closing hides to the tray while Quit/`Ctrl+Q` stops it, and the `Why?` line explains drift). **Got it** dismisses it permanently (saved in `settings.json`), and the card is hidden in Compact HUD mode.
 - **Goal presets & live editing**: Enter any plain-English goal (`Enter` / `Set Goal`) or click **Coding**, **Writing**, **Studying**, or **Terminal**. Editing your goal mid-session preserves your current session counters.
 - **One-click rules & `Manage rules…`**: Trust or flag the active app in one click, or open **Manage rules…** to add/remove both app and keyword rules.
 - **Flexible breaks (`2m` / `5m` / `15m`)**: Pause drift detection for a timed break with automatic resume and a gentle end-of-break notification.

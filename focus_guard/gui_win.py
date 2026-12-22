@@ -27,6 +27,9 @@ from .nudge import NudgeEpisode, build_nudge_copy
 from .nudge_qt import NudgeWindow
 from .session import (
     DEFAULT_TASK,
+    FIRST_RUN_HINT_DISMISS,
+    FIRST_RUN_HINT_LINES,
+    FIRST_RUN_HINT_TITLE,
     GOAL_PRESETS,
     GRACE_CHOICES,
     MAX_ITEMS,
@@ -84,6 +87,14 @@ QPushButton[fgActive="true"] {
     background-color: palette(highlight);
     color: palette(highlighted-text);
     border: 1px solid palette(highlight);
+    font-weight: 600;
+}
+QFrame#fgHint {
+    background-color: palette(alternate-base);
+    border: 1px solid palette(mid);
+    border-radius: 8px;
+}
+QLabel#fgHintTitle {
     font-weight: 600;
 }
 """
@@ -164,6 +175,9 @@ class WinApp:
         self.grace_sec = max(0.0, float(grace_sec))
         self._settings = dict(settings) if isinstance(settings, dict) else {}
         self._settings_path = settings_path
+        self._hint_dismissed = bool(
+            self._settings.get("first_run_hint_dismissed", False)
+        )
         if rules_path is not None:
             rules_dir = os.path.dirname(rules_path)
             if state_file is None:
@@ -234,6 +248,47 @@ class WinApp:
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
         self._root_layout = root
+
+        # First-run hint card (inline, dismissible; hidden in Compact HUD)
+        hint_card = QtWidgets.QFrame()
+        hint_card.setObjectName("fgHint")
+        self.hint_card = hint_card
+        _set_accessible(
+            hint_card,
+            name="First-run tips",
+            description=(
+                "Three quick tips for setting a goal, running in the tray, "
+                "and reading drift explanations"
+            ),
+        )
+        hint_layout = QtWidgets.QVBoxLayout(hint_card)
+        hint_layout.setContentsMargins(10, 8, 10, 8)
+        hint_layout.setSpacing(4)
+        hint_title = QtWidgets.QLabel(FIRST_RUN_HINT_TITLE)
+        hint_title.setObjectName("fgHintTitle")
+        hint_layout.addWidget(hint_title)
+        for index, text in enumerate(FIRST_RUN_HINT_LINES, start=1):
+            line = QtWidgets.QLabel(f"{index}. {text}")
+            line.setWordWrap(True)
+            line.setTextInteractionFlags(
+                QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            hint_layout.addWidget(line)
+        hint_actions = QtWidgets.QHBoxLayout()
+        hint_actions.addStretch(1)
+        hint_dismiss = QtWidgets.QPushButton(FIRST_RUN_HINT_DISMISS)
+        hint_dismiss.setToolTip("Dismiss these first-run tips")
+        _set_accessible(
+            hint_dismiss,
+            name=FIRST_RUN_HINT_DISMISS,
+            description="Dismiss the first-run tips card",
+        )
+        hint_dismiss.clicked.connect(self._on_dismiss_hint)
+        self.hint_dismiss_btn = hint_dismiss
+        hint_actions.addWidget(hint_dismiss)
+        hint_layout.addLayout(hint_actions)
+        root.addWidget(hint_card)
+        self._sync_hint_visibility()
 
         # Goal row
         goal_row = QtWidgets.QHBoxLayout()
@@ -624,6 +679,7 @@ class WinApp:
         root.addWidget(self.expander_widget, 1)
 
         tab_chain = [
+            self.hint_dismiss_btn,
             self.task_entry,
             self.apply_btn,
             self.compact_btn,
@@ -916,6 +972,17 @@ class WinApp:
         if app is not None:
             app.quit()
 
+    def _sync_hint_visibility(self):
+        """Show the first-run hint only when not dismissed or in Compact HUD."""
+        self.hint_card.setVisible(
+            (not self._hint_dismissed) and (not self._compact)
+        )
+
+    def _on_dismiss_hint(self, *_args):
+        self._hint_dismissed = True
+        self._persist_setting("first_run_hint_dismissed", True)
+        self._sync_hint_visibility()
+
     def _on_compact_toggled(self, checked):
         if self._updating_compact_btn:
             return
@@ -923,6 +990,7 @@ class WinApp:
         self._compact = compact
         for widget in (self.preset_widget, self.fb_widget, self.expander_widget):
             widget.setVisible(not compact)
+        self._sync_hint_visibility()
 
     def _on_expander_toggled(self, expanded):
         self.expander_btn.setText(
