@@ -35,18 +35,19 @@ class TestWaylandDetection(unittest.TestCase):
                 self.assertFalse(wayland.is_wayland_env(env))
 
     def test_session_uses_os_environ(self):
-        with mock.patch.dict(
-            wayland.os.environ,
-            {"XDG_SESSION_TYPE": "wayland"},
-            clear=True,
-        ):
-            self.assertTrue(wayland.is_wayland_session())
-        with mock.patch.dict(
-            wayland.os.environ,
-            {"XDG_SESSION_TYPE": "x11"},
-            clear=True,
-        ):
-            self.assertFalse(wayland.is_wayland_session())
+        with mock.patch.object(wayland.sys, "platform", "linux"):
+            with mock.patch.dict(
+                wayland.os.environ,
+                {"XDG_SESSION_TYPE": "wayland"},
+                clear=True,
+            ):
+                self.assertTrue(wayland.is_wayland_session())
+            with mock.patch.dict(
+                wayland.os.environ,
+                {"XDG_SESSION_TYPE": "x11"},
+                clear=True,
+            ):
+                self.assertFalse(wayland.is_wayland_session())
 
     def test_session_is_false_on_windows(self):
         with mock.patch.object(wayland.sys, "platform", "win32"):
