@@ -2,6 +2,13 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Persisted GUI settings** in `settings.json` (state directory): the last applied goal/preset, nudge delay, break duration, sound, notifications, and nudge-card toggle are restored on launch and saved as you change them. Explicit CLI flags (`--task`, `--grace`, `--sound`/`--no-sound`, `--no-notify`) override saved values for that launch only.
+- **`--minimized`** for both GUIs: start hidden in the system tray with monitoring active, falling back to showing the window when no tray is available.
+- **Minimized autostart**: the Windows installer's sign-in entry runs `focus-guard-gui.exe --minimized`; Linux `./install.sh --autostart` writes `~/.config/autostart/focus-guard.desktop` running `focus-guard-gui --minimized`, and `./uninstall.sh` removes it.
+
 ## [0.3.1] - 2026-12-20
 
 ### Added

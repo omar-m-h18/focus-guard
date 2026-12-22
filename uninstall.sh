@@ -6,13 +6,15 @@ SHARE_DIR="$HOME/.local/share/focus-guard"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+AUTOSTART_FILE="$HOME/.config/autostart/focus-guard.desktop"
 
 rm -rf "$SHARE_DIR"
 rm -f \
     "$BIN_DIR/focus-guard" \
     "$BIN_DIR/focus-guard-gui" \
     "$APP_DIR/focus-guard.desktop" \
-    "$ICON_DIR/focus-guard.svg"
+    "$ICON_DIR/focus-guard.svg" \
+    "$AUTOSTART_FILE"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

@@ -71,7 +71,7 @@ Open the [latest release page](https://github.com/omar-m-h18/focus-guard/release
 1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
 2. Download **`FocusGuard-Setup-<version>.exe`** (the installer) and double-click it. No Python is needed.
 3. If Windows shows **“Windows protected your PC”**, click **More info**, then **Run anyway**. This warning appears because the app is not code-signed yet.
-4. Follow the installer. **No administrator password is required.** You can leave the optional checkboxes unticked; they add a desktop shortcut, add the `focus-guard` command-line tool to your `PATH`, and start Focus Guard automatically when you sign in to Windows.
+4. Follow the installer. **No administrator password is required.** You can leave the optional checkboxes unticked; they add a desktop shortcut, add the `focus-guard` command-line tool to your `PATH`, and start Focus Guard automatically (minimized in the system tray) when you sign in to Windows.
 5. Click **Finish** — Focus Guard opens automatically. Later, open it from the **Start Menu → Focus Guard** (or the desktop shortcut if you chose one). Look for the shield icon in the system tray.
 6. Enter what you are working on (or click **Coding**, **Writing**, **Studying**, or **Terminal**) and click **Set Goal**. Closing the window hides it to the system tray; use **Quit** in the tray menu (or `Ctrl+Q`) to stop it completely.
 
@@ -122,9 +122,11 @@ For users comfortable with a terminal. Installs to `~/.local/bin` and `~/.local/
 git clone https://github.com/omar-m-h18/focus-guard.git
 cd focus-guard
 ./install.sh
+# or start minimized in the tray when you sign in:
+./install.sh --autostart
 ```
 
-To remove later, run `./uninstall.sh` (preserves your saved rules and logs in `~/.local/state/focus-guard/`).
+To remove later, run `./uninstall.sh` (also removes the autostart entry; preserves your saved rules, settings, and logs in `~/.local/state/focus-guard/`).
 
 ---
 
@@ -165,10 +167,13 @@ flowchart LR
 ## Desktop GUI
 
 ```bash
-focus-guard-gui [--task "..."] [--interval 1] [--grace 30] [--no-sound] [--no-notify]
+focus-guard-gui [--task "..."] [--interval 1] [--grace 30] [--sound|--no-sound] [--no-notify] [--minimized]
 ```
 
 The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyboard shortcuts are shared across both.
+
+- **Saved settings & `--minimized`**: Focus Guard remembers your last applied goal (including presets), nudge delay, break duration, sound, notifications, and nudge-card toggle in `settings.json` in the state directory (`~/.local/state/focus-guard/` on Linux, `%LOCALAPPDATA%\focus-guard\` on Windows). Explicit CLI flags (`--task`, `--grace`, `--sound` / `--no-sound`, `--no-notify`) override saved values for that launch. `--minimized` starts hidden in the system tray with monitoring active, and falls back to showing the window if no tray is available.
+- **Autostart**: on Windows, ticking **Start Focus Guard automatically when signing in to Windows** in the installer runs `focus-guard-gui.exe --minimized`. On Linux, `./install.sh --autostart` writes `~/.config/autostart/focus-guard.desktop` running `focus-guard-gui --minimized`; `./uninstall.sh` removes it. The `.deb` and Arch packages do not enable autostart automatically.
 
 - **Hero status card**: Live state pill (`READY`, `ON TASK`, `OFF TASK`, `DISTRACTED`, `PAUSED`, `SNOOZED`, `IDLE — PAUSED`, `NO ACTIVE WINDOW`), active window/process, color-coded grace/recovery bar, and plain-English `"Why?"` reason.
 - **Goal presets & live editing**: Enter any plain-English goal (`Enter` / `Set Goal`) or click **Coding**, **Writing**, **Studying**, or **Terminal**. Editing your goal mid-session preserves your current session counters.
@@ -224,7 +229,8 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | `focus_guard/matcher.py` | `Task` parser, `RuleStore`, `Evaluator`, `APP_ALIASES` |
 | `focus_guard/detector.py` | Grace-period & backoff state machine (`Detector`) |
 | `focus_guard/monitor.py` | Shared `Monitor` orchestration (CLI + GUI) |
-| `focus_guard/state.py` | Atomic `state.json`, lock, rotating `log.jsonl` |
+| `focus_guard/state.py` | Atomic `state.json` writes, single-instance lock, rotating `log.jsonl` |
+| `focus_guard/settings.py` | Persistent `settings.json` load/save/update with validation and atomic writes |
 | `focus_guard/summary.py` | Log reader and time-weighted focus analytics |
 | `focus_guard/notifier.py` | Linux `Notify 0.7` / `notify-send` + `paplay` / `pw-play` / `canberra-gtk-play` |
 | `focus_guard/nudge.py` | UI-agnostic drift nudge copy (card + toast), app/site labels, and episode state |

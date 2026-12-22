@@ -31,13 +31,13 @@ else:
     gi = None  # type: ignore[assignment]
     Gdk = GLib = Gtk = Pango = None  # type: ignore[assignment]
 
-from . import icons, signals, state, summary  # noqa: E402
+from . import icons, settings as settings_store, signals, state, summary  # noqa: E402
 from .matcher import Task  # noqa: E402
 from .monitor import Monitor  # noqa: E402
 from .notifier import bell, notify, notify_actionable  # noqa: E402
 from .nudge import NudgeEpisode, build_nudge_copy  # noqa: E402
 from .nudge_gtk import NudgeWindow  # noqa: E402
-from .session import RELEASES_URL  # noqa: E402
+from .session import DEFAULT_TASK, RELEASES_URL  # noqa: E402
 
 MAX_ITEMS = 50
 SNOOZE_SEC = 300
@@ -184,8 +184,13 @@ class App:
         state_file=None,
         log_file=None,
         nudge_enabled=True,
+        settings=None,
+        settings_path=None,
+        start_minimized=False,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
+        self._settings = dict(settings) if isinstance(settings, dict) else {}
+        self._settings_path = settings_path
         if rules_path is not None:
             rules_dir = os.path.dirname(rules_path)
             if state_file is None:
@@ -405,11 +410,17 @@ class App:
         ctrl_box.pack_start(self.snooze_btn, False, False, 0)
 
         self.snooze_combo = Gtk.ComboBoxText()
-        default_snooze_idx = 1
+        default_snooze_idx = next(
+            (i for i, sec in enumerate(SNOOZE_CHOICES) if sec == SNOOZE_SEC), 0
+        )
+        saved_break = self._settings.get("break_minutes")
+        if isinstance(saved_break, int) and not isinstance(saved_break, bool):
+            for i, sec in enumerate(SNOOZE_CHOICES):
+                if sec == saved_break * 60:
+                    default_snooze_idx = i
+                    break
         for i, sec in enumerate(SNOOZE_CHOICES):
             self.snooze_combo.append_text(f"{sec // 60}m")
-            if sec == SNOOZE_SEC:
-                default_snooze_idx = i
         self.snooze_combo.set_active(default_snooze_idx)
         self.snooze_combo.set_tooltip_text("Break duration")
         _set_accessible(
@@ -588,7 +599,7 @@ class App:
         # task feedback label (separated from 1 Hz monitoring status)
         initial_feedback = (
             "Tip: Enter what you're working on above or pick a Quick start preset."
-            if self.task_keywords == "focus guard python terminal"
+            if self.task_keywords == DEFAULT_TASK
             else ""
         )
         self.feedback = Gtk.Label(label=initial_feedback)
@@ -665,8 +676,13 @@ class App:
         )
         win.connect("delete-event", self._on_delete_event)
         win.connect("destroy", self._on_destroy)
-        win.show_all()
-        self.task_entry.grab_focus()
+        if start_minimized and self._tray is not None:
+            self.feedback.set_label(
+                "Minimized to tray — Focus Guard is still monitoring"
+            )
+        else:
+            win.show_all()
+            self.task_entry.grab_focus()
 
     @property
     def task_keywords(self):
@@ -1315,6 +1331,8 @@ class App:
         return f"Break {mins}m"
 
     def _on_snooze_duration_changed(self, _combo):
+        sec = self._selected_snooze_sec()
+        self._persist_setting("break_minutes", max(1, int(round(sec / 60))))
         if self.monitor.snooze_remaining() <= 0:
             self.snooze_btn.set_label(self._break_btn_label())
             self._update_tray_labels()
@@ -1376,16 +1394,29 @@ class App:
                 hero_icon_name="appointment-soon",
             )
 
+    def _persist_setting(self, key, value):
+        """Update the in-memory settings and persist when a path is configured."""
+        self._settings[key] = value
+        if not self._settings_path:
+            return
+        try:
+            settings_store.update_settings(self._settings_path, **{key: value})
+        except (OSError, TypeError, ValueError):
+            pass
+
     def _on_notify_toggled(self, btn):
         self.notify_enabled = bool(btn.get_active())
+        self._persist_setting("notify", self.notify_enabled)
 
     def _on_nudge_toggled(self, btn):
         self.nudge_enabled = bool(btn.get_active())
+        self._persist_setting("show_nudge_card", self.nudge_enabled)
         if not self.nudge_enabled:
             self._hide_nudge(reset=True)
 
     def _on_sound_toggled(self, btn):
         self.sound = bool(btn.get_active())
+        self._persist_setting("sound", self.sound)
 
     def _on_grace_changed(self, combo):
         idx = combo.get_active()
@@ -1394,6 +1425,7 @@ class App:
         sec = float(GRACE_CHOICES[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
+        self._persist_setting("grace_sec", sec)
         self.feedback.set_label(f"Alert delay set to {int(sec)}s")
 
     def _clear_history(self, *_args):
@@ -1484,6 +1516,7 @@ class App:
             self.feedback.set_label("Please enter what you're working on")
             return
         self._active_task_text = self.task_keywords
+        self._persist_setting("task", self.task_keywords)
         self._sync_goal_dirty_state()
         self._update_preset_state()
         self._generation += 1
@@ -2095,8 +2128,11 @@ def main(argv=None):
     )
     p.add_argument(
         "--task",
-        default="focus guard python terminal",
-        help="Initial task description or keywords to monitor (default: 'focus guard python terminal')",
+        default=None,
+        help=(
+            "Initial task description or keywords to monitor "
+            f"(default: saved goal, or '{DEFAULT_TASK}')"
+        ),
     )
     p.add_argument(
         "--interval",
@@ -2107,19 +2143,27 @@ def main(argv=None):
     p.add_argument(
         "--grace",
         type=float,
-        default=30.0,
-        help="Seconds off-task before alerting (default: 30.0)",
+        default=None,
+        help="Seconds off-task before alerting (default: saved delay, or 30.0)",
     )
     p.add_argument(
         "--sound",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Play the system bell via paplay when an alert fires (default: on; use --no-sound to mute)",
+        default=None,
+        help=(
+            "Play the system bell via paplay when an alert fires "
+            "(default: saved setting, or on; use --no-sound to mute)"
+        ),
     )
     p.add_argument(
         "--no-notify",
         action="store_true",
         help="Disable desktop notifications when an alert fires",
+    )
+    p.add_argument(
+        "--minimized",
+        action="store_true",
+        help="Start hidden in the system tray (falls back to showing the window if no tray is available)",
     )
     args = p.parse_args(argv)
     if not math.isfinite(args.interval) or args.interval <= 0:
@@ -2128,7 +2172,14 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
-    if not Task(args.task).tokens:
+    loaded = settings_store.load_settings()
+    task = args.task if args.task is not None else loaded["task"]
+    grace_sec = (
+        args.grace if args.grace is not None else loaded["grace_sec"]
+    )
+    sound = args.sound if args.sound is not None else loaded["sound"]
+    notify_enabled = False if args.no_notify else loaded["notify"]
+    if not Task(task).tokens:
         print(
             "focus-guard-gui: --task must contain at least one keyword",
             file=sys.stderr,
@@ -2150,11 +2201,14 @@ def main(argv=None):
             return 1
         _set_app_metadata()
         App(
-            args.task,
+            task,
             args.interval,
-            sound=args.sound,
-            notify_enabled=not args.no_notify,
-            grace_sec=args.grace,
+            sound=sound,
+            notify_enabled=notify_enabled,
+            grace_sec=grace_sec,
+            settings=loaded,
+            settings_path=settings_store.DEFAULT_SETTINGS_FILE,
+            start_minimized=args.minimized,
         )
         Gtk.main()
         return 0

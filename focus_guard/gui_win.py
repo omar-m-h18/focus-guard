@@ -19,7 +19,7 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from . import icons, signals, state, summary
+from . import icons, settings as settings_store, signals, state, summary
 from .matcher import Task
 from .monitor import Monitor
 from .notifier import bell, notify_actionable
@@ -157,8 +157,13 @@ class WinApp:
         log_file=None,
         tray_available=None,
         nudge_enabled=True,
+        settings=None,
+        settings_path=None,
+        start_minimized=False,
     ):
         self.grace_sec = max(0.0, float(grace_sec))
+        self._settings = dict(settings) if isinstance(settings, dict) else {}
+        self._settings_path = settings_path
         if rules_path is not None:
             rules_dir = os.path.dirname(rules_path)
             if state_file is None:
@@ -373,11 +378,17 @@ class WinApp:
         ctrl_row.addWidget(self.snooze_btn)
 
         self.snooze_combo = QtWidgets.QComboBox()
-        default_snooze_idx = 1
+        default_snooze_idx = next(
+            (i for i, sec in enumerate(SNOOZE_CHOICES) if sec == SNOOZE_SEC), 0
+        )
+        saved_break = self._settings.get("break_minutes")
+        if isinstance(saved_break, int) and not isinstance(saved_break, bool):
+            for i, sec in enumerate(SNOOZE_CHOICES):
+                if sec == saved_break * 60:
+                    default_snooze_idx = i
+                    break
         for i, sec in enumerate(SNOOZE_CHOICES):
             self.snooze_combo.addItem(f"{sec // 60}m", sec)
-            if sec == SNOOZE_SEC:
-                default_snooze_idx = i
         self.snooze_combo.setCurrentIndex(default_snooze_idx)
         self.snooze_combo.setToolTip("Break duration")
         _set_accessible(
@@ -669,7 +680,12 @@ class WinApp:
             target=self._alert_loop, daemon=True, name="fg-alert"
         ).start()
 
-        self.win.show()
+        if start_minimized and self._tray is not None:
+            self.feedback.setText(
+                "Minimized to tray — Focus Guard is still monitoring"
+            )
+        else:
+            self.win.show()
         interval_ms = max(50, int(round(float(interval) * 1000.0)))
         self._sample_timer = QtCore.QTimer(self.win)
         self._sample_timer.setInterval(interval_ms)
@@ -1131,6 +1147,8 @@ class WinApp:
         return self._break_btn_label()
 
     def _on_snooze_duration_changed(self, _idx):
+        sec = self._selected_snooze_sec()
+        self._persist_setting("break_minutes", max(1, int(round(sec / 60))))
         if self.monitor.snooze_remaining() <= 0:
             self.snooze_btn.setText(self._break_btn_label())
             self._update_tray_labels()
@@ -1187,16 +1205,29 @@ class WinApp:
                 show_grace=False,
             )
 
+    def _persist_setting(self, key, value):
+        """Update the in-memory settings and persist when a path is configured."""
+        self._settings[key] = value
+        if not self._settings_path:
+            return
+        try:
+            settings_store.update_settings(self._settings_path, **{key: value})
+        except (OSError, TypeError, ValueError):
+            pass
+
     def _on_notify_toggled(self, checked):
         self.notify_enabled = bool(checked)
+        self._persist_setting("notify", self.notify_enabled)
 
     def _on_nudge_toggled(self, checked):
         self.nudge_enabled = bool(checked)
+        self._persist_setting("show_nudge_card", self.nudge_enabled)
         if not self.nudge_enabled:
             self._hide_nudge(reset=True)
 
     def _on_sound_toggled(self, checked):
         self.sound = bool(checked)
+        self._persist_setting("sound", self.sound)
 
     def _on_grace_changed(self, idx):
         if idx < 0 or idx >= len(GRACE_CHOICES):
@@ -1204,6 +1235,7 @@ class WinApp:
         sec = float(GRACE_CHOICES[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
+        self._persist_setting("grace_sec", sec)
         self.feedback.setText(f"Alert delay set to {int(sec)}s")
 
     def _clear_history(self):
@@ -1261,6 +1293,7 @@ class WinApp:
             self.feedback.setText("Enter at least one keyword")
             return
         self._active_task_text = text
+        self._persist_setting("task", self.task_keywords)
         self._generation += 1
         self._last_eval_ts = None
         self._sync_goal_dirty_state()
@@ -1836,8 +1869,11 @@ def main(argv=None):
     )
     p.add_argument(
         "--task",
-        default=DEFAULT_TASK,
-        help=f"Initial task description or keywords to monitor (default: '{DEFAULT_TASK}')",
+        default=None,
+        help=(
+            "Initial task description or keywords to monitor "
+            f"(default: saved goal, or '{DEFAULT_TASK}')"
+        ),
     )
     p.add_argument(
         "--interval",
@@ -1848,19 +1884,27 @@ def main(argv=None):
     p.add_argument(
         "--grace",
         type=float,
-        default=30.0,
-        help="Seconds off-task before alerting (default: 30.0)",
+        default=None,
+        help="Seconds off-task before alerting (default: saved delay, or 30.0)",
     )
     p.add_argument(
         "--sound",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Play the system bell when an alert fires (default: on; use --no-sound to mute)",
+        default=None,
+        help=(
+            "Play the system bell when an alert fires "
+            "(default: saved setting, or on; use --no-sound to mute)"
+        ),
     )
     p.add_argument(
         "--no-notify",
         action="store_true",
         help="Disable desktop notifications when an alert fires",
+    )
+    p.add_argument(
+        "--minimized",
+        action="store_true",
+        help="Start hidden in the system tray (falls back to showing the window if no tray is available)",
     )
     args = p.parse_args(argv)
     if not math.isfinite(args.interval) or args.interval <= 0:
@@ -1869,7 +1913,14 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
-    if not Task(args.task).tokens:
+    loaded = settings_store.load_settings()
+    task = args.task if args.task is not None else loaded["task"]
+    grace_sec = (
+        args.grace if args.grace is not None else loaded["grace_sec"]
+    )
+    sound = args.sound if args.sound is not None else loaded["sound"]
+    notify_enabled = False if args.no_notify else loaded["notify"]
+    if not Task(task).tokens:
         print(
             "focus-guard-gui: --task must contain at least one keyword",
             file=sys.stderr,
@@ -1896,12 +1947,15 @@ def main(argv=None):
 
             backend.register_restart()
         win_app = WinApp(
-            args.task,
+            task,
             args.interval,
-            sound=args.sound,
-            notify_enabled=not args.no_notify,
-            grace_sec=args.grace,
+            sound=sound,
+            notify_enabled=notify_enabled,
+            grace_sec=grace_sec,
             tray_available=tray_available,
+            settings=loaded,
+            settings_path=settings_store.DEFAULT_SETTINGS_FILE,
+            start_minimized=args.minimized,
         )
         qt_app.aboutToQuit.connect(win_app.shutdown)
         qt_app.commitDataRequest.connect(win_app._on_commit_data_request)

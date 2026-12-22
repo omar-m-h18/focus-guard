@@ -58,6 +58,9 @@ class TestWinApp(unittest.TestCase):
         grace_sec=30.0,
         tray_available=False,
         nudge_enabled=True,
+        settings=None,
+        settings_path=None,
+        start_minimized=False,
     ):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
@@ -93,6 +96,9 @@ class TestWinApp(unittest.TestCase):
             log_file=log_file,
             tray_available=tray_available,
             nudge_enabled=nudge_enabled,
+            settings=settings,
+            settings_path=settings_path,
+            start_minimized=start_minimized,
         )
 
         def _cleanup():
@@ -117,6 +123,164 @@ class TestWinApp(unittest.TestCase):
 
         self.assertEqual(gui_win.main(["--interval", "0"]), 1)
         self.assertEqual(gui_win.main(["--task", "!!!"]), 1)
+
+    def test_minimized_start_hides_with_tray_and_falls_back_without_tray(self):
+        app, _ = self._make_app(tray_available=True, start_minimized=True)
+        self.assertIsNotNone(app._tray)
+        self.assertFalse(app.win.isVisible())
+        self.assertEqual(
+            app.feedback.text(),
+            "Minimized to tray — Focus Guard is still monitoring",
+        )
+        self.assertTrue(app._sample_timer.isActive())
+        self.assertFalse(app._stopped)
+
+        app._on_tray_activated(QtWidgets.QSystemTrayIcon.ActivationReason.Trigger)
+        self.assertTrue(app.win.isVisible())
+        self.assertEqual(app._tray_show_action.text(), "Hide Window")
+
+        app_no_tray, _ = self._make_app(
+            tray_available=False, start_minimized=True
+        )
+        self.assertIsNone(app_no_tray._tray)
+        self.assertTrue(app_no_tray.win.isVisible())
+
+    def test_settings_persistence_restores_and_saves(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings_path = os.path.join(tmp.name, "settings.json")
+        loaded = dict(gui_win.settings_store.DEFAULTS)
+        loaded.update(
+            {
+                "task": "python coding",
+                "grace_sec": 45.0,
+                "break_minutes": 2,
+                "sound": False,
+                "notify": False,
+                "show_nudge_card": False,
+                "first_run_hint_dismissed": True,
+                "locale": "ar",
+            }
+        )
+        gui_win.settings_store.save_settings(loaded, settings_path)
+        app, _ = self._make_app(
+            task_keywords="python coding",
+            grace_sec=45.0,
+            sound=False,
+            notify_enabled=False,
+            nudge_enabled=False,
+            settings=loaded,
+            settings_path=settings_path,
+        )
+        self.assertEqual(app.grace_combo.currentText(), "45s")
+        self.assertEqual(app.snooze_combo.currentText(), "2m")
+        self.assertFalse(app.notify_chk.isChecked())
+        self.assertFalse(app.nudge_chk.isChecked())
+        self.assertFalse(app.sound_chk.isChecked())
+
+        app.task_entry.setText("rust cargo")
+        app._apply_task()
+        self.assertEqual(
+            gui_win.settings_store.load_settings(settings_path)["task"],
+            "rust cargo",
+        )
+
+        app.grace_combo.setCurrentIndex(3)  # 60s
+        app.snooze_combo.setCurrentIndex(2)  # 15m
+        app.notify_chk.setChecked(True)
+        app.nudge_chk.setChecked(True)
+        app.sound_chk.setChecked(True)
+        saved = gui_win.settings_store.load_settings(settings_path)
+        self.assertEqual(saved["task"], "rust cargo")
+        self.assertEqual(saved["grace_sec"], 60.0)
+        self.assertEqual(saved["break_minutes"], 15)
+        self.assertIs(saved["notify"], True)
+        self.assertIs(saved["show_nudge_card"], True)
+        self.assertIs(saved["sound"], True)
+        self.assertIs(saved["first_run_hint_dismissed"], True)
+        self.assertEqual(saved["locale"], "ar")
+
+    def test_main_uses_saved_settings_and_cli_overrides(self):
+        loaded = dict(gui_win.settings_store.DEFAULTS)
+        loaded.update(
+            {
+                "task": "writing docs",
+                "grace_sec": 45.0,
+                "sound": False,
+                "notify": False,
+                "break_minutes": 2,
+            }
+        )
+        settings_path = gui_win.settings_store.DEFAULT_SETTINGS_FILE
+        lock_obj = object()
+        with mock.patch.object(
+            gui_win.settings_store, "load_settings", return_value=loaded
+        ):
+            qt_app = mock.MagicMock()
+            qt_app.exec.return_value = 0
+            with (
+                mock.patch.object(
+                    gui_win.state, "acquire_lock", return_value=lock_obj
+                ),
+                mock.patch.object(gui_win.state, "release_lock"),
+                mock.patch.object(
+                    gui_win.QtWidgets.QApplication, "instance", return_value=qt_app
+                ),
+                mock.patch.object(
+                    gui_win.QtWidgets.QSystemTrayIcon,
+                    "isSystemTrayAvailable",
+                    return_value=True,
+                ),
+                mock.patch.object(gui_win.sys, "platform", "linux"),
+                mock.patch.object(gui_win, "WinApp") as win_app_cls,
+            ):
+                rc = gui_win.main([])
+            self.assertEqual(rc, 0)
+            win_app_cls.assert_called_once_with(
+                "writing docs",
+                1.0,
+                sound=False,
+                notify_enabled=False,
+                grace_sec=45.0,
+                tray_available=True,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=False,
+            )
+
+            qt_app2 = mock.MagicMock()
+            qt_app2.exec.return_value = 0
+            with (
+                mock.patch.object(
+                    gui_win.state, "acquire_lock", return_value=lock_obj
+                ),
+                mock.patch.object(gui_win.state, "release_lock"),
+                mock.patch.object(
+                    gui_win.QtWidgets.QApplication, "instance", return_value=qt_app2
+                ),
+                mock.patch.object(
+                    gui_win.QtWidgets.QSystemTrayIcon,
+                    "isSystemTrayAvailable",
+                    return_value=True,
+                ),
+                mock.patch.object(gui_win.sys, "platform", "linux"),
+                mock.patch.object(gui_win, "WinApp") as win_app_cls,
+            ):
+                rc = gui_win.main(
+                    ["--task", "python", "--grace", "12", "--sound", "--minimized"]
+                )
+            self.assertEqual(rc, 0)
+            win_app_cls.assert_called_once_with(
+                "python",
+                1.0,
+                sound=True,
+                notify_enabled=False,
+                grace_sec=12.0,
+                tray_available=True,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=True,
+            )
 
     def test_updates_button_opens_releases_page_and_reports_failure(self):
         app, _ = self._make_app()

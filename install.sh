@@ -8,6 +8,31 @@ SHARE_DIR="$HOME/.local/share/focus-guard"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+AUTOSTART_FILE="$HOME/.config/autostart/focus-guard.desktop"
+
+usage() {
+    printf 'Usage: %s [--autostart]\n' "$0"
+    printf '  --autostart  Start Focus Guard minimized in the tray when you sign in\n'
+}
+
+AUTOSTART=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --autostart)
+            AUTOSTART=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
 
 missing_names=()
 apt_pkgs=()
@@ -139,3 +164,21 @@ case ":$PATH:" in
         printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
         ;;
 esac
+
+if [ "$AUTOSTART" -eq 1 ]; then
+    mkdir -p "$(dirname "$AUTOSTART_FILE")"
+    cat > "$AUTOSTART_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Focus Guard
+Comment=Start Focus Guard minimized in the system tray
+Exec=$BIN_DIR/focus-guard-gui --minimized
+Icon=focus-guard
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+    chmod 0644 "$AUTOSTART_FILE"
+    printf 'Autostart: %s (starts minimized in the tray)\n' "$AUTOSTART_FILE"
+else
+    printf 'Tip: re-run with --autostart to start Focus Guard minimized when signing in.\n'
+fi

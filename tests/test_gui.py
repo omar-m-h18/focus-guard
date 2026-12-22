@@ -963,10 +963,14 @@ class _HeadlessGuiMixin:
 
 class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
     def test_main_rejects_empty_and_tokenless_task_without_creating_app(self):
+        loaded = dict(gui.settings_store.DEFAULTS)
         for argv in (["--task", ""], ["--task=---"]):
             with self.subTest(argv=argv):
                 err = io.StringIO()
                 with (
+                    mock.patch.object(
+                        gui.settings_store, "load_settings", return_value=loaded
+                    ),
                     mock.patch.object(gui, "App") as app_cls,
                     mock.patch.object(gui.Gtk, "main") as gtk_main,
                     contextlib.redirect_stderr(err),
@@ -1019,73 +1023,154 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
 
     def test_main_passes_sound_notify_and_grace_flags_to_app(self):
         lock_obj = object()
-        with (
-            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
-            mock.patch.object(gui.state, "release_lock") as rel_lock,
-            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
-            mock.patch.object(gui, "App") as app_cls,
-            mock.patch.object(gui.Gtk, "main") as gtk_main,
-            mock.patch.object(gui, "_set_app_metadata"),
+        loaded = dict(gui.settings_store.DEFAULTS)
+        settings_path = gui.settings_store.DEFAULT_SETTINGS_FILE
+        with mock.patch.object(
+            gui.settings_store, "load_settings", return_value=loaded
         ):
-            rc = gui.main(
-                [
-                    "--task",
-                    "python",
-                    "--interval",
-                    "2",
-                    "--grace",
-                    "12",
-                    "--sound",
-                    "--no-notify",
-                ]
+            with (
+                mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+                mock.patch.object(gui.state, "release_lock") as rel_lock,
+                mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+                mock.patch.object(gui, "App") as app_cls,
+                mock.patch.object(gui.Gtk, "main") as gtk_main,
+                mock.patch.object(gui, "_set_app_metadata"),
+            ):
+                rc = gui.main(
+                    [
+                        "--task",
+                        "python",
+                        "--interval",
+                        "2",
+                        "--grace",
+                        "12",
+                        "--sound",
+                        "--no-notify",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            rel_lock.assert_called_once_with(lock_obj)
+            app_cls.assert_called_once_with(
+                "python",
+                2.0,
+                sound=True,
+                notify_enabled=False,
+                grace_sec=12.0,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=False,
             )
-        self.assertEqual(rc, 0)
-        rel_lock.assert_called_once_with(lock_obj)
-        app_cls.assert_called_once_with(
-            "python",
-            2.0,
-            sound=True,
-            notify_enabled=False,
-            grace_sec=12.0,
-        )
-        gtk_main.assert_called_once_with()
+            gtk_main.assert_called_once_with()
 
-        with (
-            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
-            mock.patch.object(gui.state, "release_lock") as rel_lock2,
-            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
-            mock.patch.object(gui, "App") as app_cls,
-            mock.patch.object(gui.Gtk, "main"),
-            mock.patch.object(gui, "_set_app_metadata"),
-        ):
-            rc = gui.main(["--task", "python"])
-        self.assertEqual(rc, 0)
-        rel_lock2.assert_called_once_with(lock_obj)
-        app_cls.assert_called_once_with(
-            "python",
-            1.0,
-            sound=True,
-            notify_enabled=True,
-            grace_sec=30.0,
-        )
+            with (
+                mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+                mock.patch.object(gui.state, "release_lock") as rel_lock2,
+                mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+                mock.patch.object(gui, "App") as app_cls,
+                mock.patch.object(gui.Gtk, "main"),
+                mock.patch.object(gui, "_set_app_metadata"),
+            ):
+                rc = gui.main(["--task", "python"])
+            self.assertEqual(rc, 0)
+            rel_lock2.assert_called_once_with(lock_obj)
+            app_cls.assert_called_once_with(
+                "python",
+                1.0,
+                sound=True,
+                notify_enabled=True,
+                grace_sec=30.0,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=False,
+            )
 
-        with (
-            mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
-            mock.patch.object(gui.state, "release_lock"),
-            mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
-            mock.patch.object(gui, "App") as app_cls,
-            mock.patch.object(gui.Gtk, "main"),
-            mock.patch.object(gui, "_set_app_metadata"),
-        ):
-            rc = gui.main(["--task", "python", "--no-sound"])
-        self.assertEqual(rc, 0)
-        app_cls.assert_called_once_with(
-            "python",
-            1.0,
-            sound=False,
-            notify_enabled=True,
-            grace_sec=30.0,
+            with (
+                mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+                mock.patch.object(gui.state, "release_lock"),
+                mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+                mock.patch.object(gui, "App") as app_cls,
+                mock.patch.object(gui.Gtk, "main"),
+                mock.patch.object(gui, "_set_app_metadata"),
+            ):
+                rc = gui.main(["--task", "python", "--no-sound"])
+            self.assertEqual(rc, 0)
+            app_cls.assert_called_once_with(
+                "python",
+                1.0,
+                sound=False,
+                notify_enabled=True,
+                grace_sec=30.0,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=False,
+            )
+
+    def test_main_uses_saved_settings_and_cli_overrides(self):
+        lock_obj = object()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        loaded.update(
+            {
+                "task": "writing docs",
+                "grace_sec": 45.0,
+                "sound": False,
+                "notify": False,
+                "break_minutes": 2,
+            }
         )
+        settings_path = gui.settings_store.DEFAULT_SETTINGS_FILE
+        with mock.patch.object(
+            gui.settings_store, "load_settings", return_value=loaded
+        ):
+            with (
+                mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+                mock.patch.object(gui.state, "release_lock"),
+                mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+                mock.patch.object(gui, "App") as app_cls,
+                mock.patch.object(gui.Gtk, "main"),
+                mock.patch.object(gui, "_set_app_metadata"),
+            ):
+                rc = gui.main([])
+            self.assertEqual(rc, 0)
+            app_cls.assert_called_once_with(
+                "writing docs",
+                1.0,
+                sound=False,
+                notify_enabled=False,
+                grace_sec=45.0,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=False,
+            )
+
+            with (
+                mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
+                mock.patch.object(gui.state, "release_lock"),
+                mock.patch.object(gui.Gtk, "init_check", return_value=(True, [])),
+                mock.patch.object(gui, "App") as app_cls,
+                mock.patch.object(gui.Gtk, "main"),
+                mock.patch.object(gui, "_set_app_metadata"),
+            ):
+                rc = gui.main(
+                    [
+                        "--task",
+                        "python",
+                        "--grace",
+                        "12",
+                        "--sound",
+                        "--minimized",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            app_cls.assert_called_once_with(
+                "python",
+                1.0,
+                sound=True,
+                notify_enabled=False,
+                grace_sec=12.0,
+                settings=loaded,
+                settings_path=settings_path,
+                start_minimized=True,
+            )
 
     def test_main_rejects_invalid_interval_without_creating_app(self):
         for bad in ("0", "-1", "nan", "inf"):
@@ -1105,7 +1190,11 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
     def test_main_returns_1_when_gtk_init_check_fails(self):
         lock_obj = object()
         err = io.StringIO()
+        loaded = dict(gui.settings_store.DEFAULTS)
         with (
+            mock.patch.object(
+                gui.settings_store, "load_settings", return_value=loaded
+            ),
             mock.patch.object(gui.state, "acquire_lock", return_value=lock_obj),
             mock.patch.object(gui.state, "release_lock") as rel_lock,
             mock.patch.object(gui.Gtk, "init_check", return_value=(False, [])),
@@ -3312,6 +3401,144 @@ class TestTrayAndWindowVisibility(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(status_icon.visible)
         self.assertIsNone(app._tray)
 
+    def test_minimized_start_hides_window_when_tray_available(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        fake_tray = {"kind": "status_icon", "status_icon": _FakeStatusIcon()}
+        with (
+            mock.patch.object(gui.Gdk.Screen, "get_default", return_value=object()),
+            mock.patch.object(gui.App, "_init_tray", return_value=fake_tray),
+        ):
+            app = gui.App(
+                "python terminal",
+                1.0,
+                rules_path=self._make_rules_path(),
+                start_minimized=True,
+            )
+        win = self.mocks["Window"].return_value
+        win.show_all.assert_not_called()
+        self.assertEqual(app.task_entry.grab_focus_calls, 0)
+        self.assertIs(app._tray, fake_tray)
+        self.assertIn("Minimized to tray", app.feedback.label)
+
+    def test_minimized_start_falls_back_to_visible_window_without_tray(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        with mock.patch.object(gui.Gdk.Screen, "get_default", return_value=None):
+            app = gui.App(
+                "python terminal",
+                1.0,
+                rules_path=self._make_rules_path(),
+                start_minimized=True,
+            )
+        win = self.mocks["Window"].return_value
+        win.show_all.assert_called_once_with()
+        self.assertEqual(app.task_entry.grab_focus_calls, 1)
+        self.assertIsNone(app._tray)
+
+
+class TestSettingsPersistence(_HeadlessGuiMixin, unittest.TestCase):
+    def _make_settings_path(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return os.path.join(tmp.name, "settings.json")
+
+    def test_app_initializes_from_saved_settings_and_persists_changes(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        loaded.update(
+            {
+                "task": "python coding",
+                "grace_sec": 45.0,
+                "break_minutes": 2,
+                "sound": False,
+                "notify": False,
+                "show_nudge_card": False,
+                "first_run_hint_dismissed": True,
+                "locale": "ar",
+            }
+        )
+        gui.settings_store.save_settings(loaded, settings_path)
+        app = gui.App(
+            "python coding",
+            1.0,
+            rules_path=self._make_rules_path(),
+            sound=False,
+            notify_enabled=False,
+            grace_sec=45.0,
+            nudge_enabled=False,
+            settings=loaded,
+            settings_path=settings_path,
+        )
+        self.assertEqual(app.grace_combo.get_active_text(), "45s")
+        self.assertEqual(app.snooze_combo.get_active_text(), "2m")
+        self.assertFalse(app.notify_chk.get_active())
+        self.assertFalse(app.nudge_chk.get_active())
+        self.assertFalse(app.sound_chk.get_active())
+
+        app.task_entry.set_text("rust cargo")
+        app._apply_task(None)
+        saved = gui.settings_store.load_settings(settings_path)
+        self.assertEqual(saved["task"], "rust cargo")
+        self.assertIs(saved["first_run_hint_dismissed"], True)
+
+        app.grace_combo.set_active(3)  # 60s
+        app._on_grace_changed(app.grace_combo)
+        self.assertEqual(
+            gui.settings_store.load_settings(settings_path)["grace_sec"], 60.0
+        )
+
+        app.snooze_combo.set_active(2)  # 15m
+        app._on_snooze_duration_changed(app.snooze_combo)
+        self.assertEqual(
+            gui.settings_store.load_settings(settings_path)["break_minutes"], 15
+        )
+
+        app.notify_chk.set_active(True)
+        app._on_notify_toggled(app.notify_chk)
+        app.nudge_chk.set_active(True)
+        app._on_nudge_toggled(app.nudge_chk)
+        app.sound_chk.set_active(True)
+        app._on_sound_toggled(app.sound_chk)
+        saved = gui.settings_store.load_settings(settings_path)
+        self.assertIs(saved["notify"], True)
+        self.assertIs(saved["show_nudge_card"], True)
+        self.assertIs(saved["sound"], True)
+        self.assertEqual(saved["task"], "rust cargo")
+        self.assertEqual(saved["grace_sec"], 60.0)
+        self.assertEqual(saved["break_minutes"], 15)
+        self.assertIs(saved["first_run_hint_dismissed"], True)
+        self.assertEqual(saved["locale"], "ar")
+
+        app._apply_preset("writing docs notes")
+        self.assertEqual(
+            gui.settings_store.load_settings(settings_path)["task"],
+            "writing docs notes",
+        )
+        self.assertTrue(app._settings["task"] == "writing docs notes")
+
+    def test_persist_errors_do_not_crash_ui_updates(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        app = gui.App(
+            "python coding",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=dict(gui.settings_store.DEFAULTS),
+            settings_path=settings_path,
+        )
+        with mock.patch.object(
+            gui.settings_store,
+            "update_settings",
+            side_effect=OSError("disk full"),
+        ):
+            app.notify_chk.set_active(False)
+            app._on_notify_toggled(app.notify_chk)
+            app.grace_combo.set_active(1)
+            app._on_grace_changed(app.grace_combo)
+        self.assertFalse(app.notify_enabled)
+        self.assertEqual(app.grace_sec, 30.0)
+        self.assertFalse(app._settings["notify"])
+
 
 class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
     def test_on_sample_writes_state_and_log_and_on_destroy_marks_stopped(self):
@@ -3354,7 +3581,11 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
 
     def test_main_returns_1_when_lock_already_held(self):
         stderr = io.StringIO()
+        loaded = dict(gui.settings_store.DEFAULTS)
         with (
+            mock.patch.object(
+                gui.settings_store, "load_settings", return_value=loaded
+            ),
             mock.patch.object(gui.state, "acquire_lock", return_value=None),
             mock.patch.object(gui, "App") as app_cls,
             contextlib.redirect_stderr(stderr),

@@ -10,7 +10,7 @@ Offline, privacy-first task-drift monitor for Linux/X11 and Windows 10/11.
 - **Offline only**: zero network imports (`socket`, `urllib`, `http`, `requests`) anywhere in `focus_guard/`.
 - **Subprocesses**: strictly list-form (`shell=False`), no `str.format()` interpolation.
 - **No privileged ops**: no `/dev/input` reads, no `sudo` / root operations.
-- **State dir**: `~/.local/state/focus-guard/` on Linux, `%LOCALAPPDATA%\focus-guard\` on Windows (`state.json`, `log.jsonl` with 1 MiB rotation to `log.jsonl.1`, `rules.json`, `focus-guard.lock`).
+- **State dir**: `~/.local/state/focus-guard/` on Linux, `%LOCALAPPDATA%\focus-guard\` on Windows (`state.json`, `settings.json`, `log.jsonl` with 1 MiB rotation to `log.jsonl.1`, `rules.json`, `focus-guard.lock`).
 
 ## External Actions & Legal Agreements (hard rule)
 
@@ -40,7 +40,7 @@ QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
 ./focus-guard summary [--days N | --week] [--json]
 ./focus-guard rules {list,trust,flag,remove}
 ./launch.sh
-python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-sound] [--no-notify]
+python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--sound|--no-sound] [--no-notify] [--minimized]
 ```
 
 ## Module Map
@@ -50,6 +50,7 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-soun
 - `focus_guard/matcher.py` — `Task` (stopword-filtered goal tokens), `RuleStore` (`rules.json`), `Evaluator` (user rules > built-in distractions > goal tokens / 3+ char prefixes / `APP_ALIASES`).
 - `focus_guard/detector.py` — `Detector(grace_sec, recover_samples)` state machine (`on_task` → `grace` → `strayed`; escalates `urgency` from `"normal"` to `"critical"` on `alert_count >= 2`).
 - `focus_guard/state.py` — atomic `state.json` writes, `fcntl.flock` single-instance lock (`focus-guard.lock`), `log.jsonl` append + 1 MiB rotation.
+- `focus_guard/settings.py` — `settings.json` (state dir) persistence: `DEFAULTS`, `load_settings`/`save_settings`/`update_settings`, strict type/value validation (invalid/corrupt → defaults), atomic writes via `state._atomic_write_json`. Keys: `task`, `grace_sec`, `break_minutes`, `sound`, `notify`, `show_nudge_card`, `first_run_hint_dismissed`, `locale`.
 - `focus_guard/monitor.py` — shared `Monitor` loop orchestrating `signals` → `matcher` → `detector` → `state` + `notifier` for CLI and GUI.
 - `focus_guard/notifier.py` — `notify()` (`Notify 0.7` with `Trust this app` / `Snooze <duration>` actions and `snooze_label`, falling back to `notify-send`) and `bell()` (`paplay` / `pw-play` / `canberra-gtk-play`).
 - `focus_guard/nudge.py` — pure drift-nudge copy builder (`build_nudge_copy`: card + fallback toast text, app/site label, duration formatting) and `NudgeEpisode` show/dismiss/repeat state.
@@ -68,6 +69,7 @@ python3 -m focus_guard.gui [--task "..."] [--interval 1] [--grace 30] [--no-soun
 
 - **Headless GTK testing**: patch `gui.Gtk` / `gui.GLib` attributes with `unittest.mock.patch.object` (see `tests/test_gui.py`); **never mutate `sys.modules`** to mock `gi`. The test mixin also patches `gui.NudgeWindow` with `_FakeNudgeWindow` so card assertions never touch real GTK.
 - **Drift nudge card**: The nudge card is the primary visible drift alert; the OS notification is the fallback when the card is disabled (`Show nudge card` setting) or presentation fails. Card shows on `trigger_alert`, updates live while strayed, hides on recovery/pause/break/idle/self-focus, and re-shows on repeat alerts; "Back to task" dismisses until the next repeat alert. GTK and Qt use the shared copy/state in `nudge.py`; `nudge_gtk.py` must stay free of top-level `gi` imports. GUI entry points default sound on (`--no-sound` mutes); CLI defaults remain off.
+- **Saved settings & autostart (B2)**: `gui.py` and `gui_win.py` `main()` load `settings.json`; effective value precedence is explicit CLI flag > saved setting > `DEFAULTS` (`--task`/`--grace` default to `None` sentinels; `--sound` is `BooleanOptionalAction` with `default=None`). `App`/`WinApp` receive `settings`, `settings_path`, `start_minimized`; they persist goal/preset, nudge delay, break duration, sound, notify, and nudge-card toggles through `_persist_setting` (path None in direct constructors keeps tests isolated). `--minimized` starts hidden with tray active and falls back to a visible window when no tray exists. Inno Setup autostart runs `--minimized`; `install.sh --autostart` writes `~/.config/autostart/focus-guard.desktop` and `uninstall.sh` removes it.
 - **Brand icons**: `gui.py` and `gui_win.py` resolve state badge icons through `icons.py` (theme name → bundled/app asset path → fallback themed/stock icon). The GTK test mixin patches `gui._theme_has_icon` false and `icons.base_icon_path`/`state_icon_path` to None by default so fallback tests stay deterministic; dedicated `TestBrandIcons` tests override them.
 - **Design phases D2/D3 persistence/D7**: First-run hint, persisted last-goal/preset restore, and Arabic/RTL depend on backend `settings.py`/`i18n.py` (companion backend plan B2/B7). The preset active styling is already wired to whatever goal is applied/restored; wire hint visibility to `first_run_hint_dismissed` when settings lands.
 - **Headless Qt testing**: run with `QT_QPA_PLATFORM=offscreen` (PySide6 not installed in standard Linux CI; `test_gui_win` skips cleanly when PySide6 is absent). Patch `QtWidgets.QDialog.exec` with `new=fake_exec` (a plain function receives `self`), not `autospec=True, side_effect=...` — the latter calls the side effect with no arguments under PySide6.
