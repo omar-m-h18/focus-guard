@@ -5,6 +5,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from focus_guard import settings
 from focus_guard.session import DEFAULT_TASK
@@ -79,6 +80,49 @@ class TestSettings(unittest.TestCase):
         dir_path = os.path.join(self.tmpdir, "a-directory")
         os.makedirs(dir_path)
         self.assertEqual(settings.load_settings(dir_path), settings.DEFAULTS)
+
+    def test_corrupt_and_non_object_json_are_quarantined(self):
+        for i, content in enumerate(("{not json", "", "[]", "null", "42")):
+            with self.subTest(content=content):
+                path = os.path.join(self.tmpdir, f"settings-{i}.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                with mock.patch(
+                    "focus_guard.state.time.strftime",
+                    return_value="20261222T000000Z",
+                ):
+                    loaded = settings.load_settings(path)
+                self.assertEqual(loaded, settings.DEFAULTS)
+                self.assertFalse(os.path.exists(path))
+                backup = f"{path}.corrupt-20261222T000000Z"
+                self.assertTrue(os.path.exists(backup))
+                with open(backup, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), content)
+
+                settings.save_settings({"task": "python coding"}, path)
+                with open(backup, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), content)
+
+    def test_valid_json_with_invalid_values_is_not_quarantined(self):
+        path = os.path.join(self.tmpdir, "settings-invalid-values.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"grace_sec": -5, "notify": "yes"}, f)
+        self.assertEqual(settings.load_settings(path), settings.DEFAULTS)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(
+            [n for n in os.listdir(self.tmpdir) if ".corrupt-" in n], []
+        )
+
+    def test_save_replace_failure_propagates_without_leaving_temp(self):
+        with (
+            mock.patch(
+                "focus_guard.state.os.replace", side_effect=OSError("disk full")
+            ),
+            self.assertRaises(OSError),
+        ):
+            settings.save_settings({"task": "python coding"}, self.path)
+        parent = os.path.dirname(self.path)
+        self.assertEqual(os.listdir(parent), [])
 
     def test_invalid_values_fall_back_to_defaults(self):
         flat_path = os.path.join(self.tmpdir, "settings.json")

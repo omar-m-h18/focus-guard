@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 
+from . import state
 from .state import DEFAULT_STATE_DIR
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -118,14 +119,27 @@ class RuleStore:
         return str(value).strip().lower()
 
     def load(self):
-        """Load rules from disk, falling back to empty rules on missing/invalid JSON."""
+        """Load rules from disk, falling back to empty rules on missing/invalid JSON.
+
+        Corrupt or non-object JSON is preserved as
+        ``<name>.corrupt-<UTC timestamp>`` before falling back to empty rules.
+        """
         data = None
+        corrupt = False
         if os.path.exists(self.path):
             try:
                 with open(self.path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-            except (OSError, ValueError, TypeError):
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError):
+                corrupt = True
                 data = None
+            except OSError:
+                data = None
+            else:
+                if not isinstance(data, dict):
+                    corrupt = True
+        if corrupt:
+            state.quarantine_file(self.path)
 
         rules = self._empty_rules()
         if isinstance(data, dict):
@@ -168,9 +182,15 @@ class RuleStore:
             return False
         items = set(self._rules[kind])
         if norm not in items:
-            items.add(norm)
-            self._rules[kind] = sorted(items)
-            self.save()
+            previous = self._rules
+            updated = {k: list(v) for k, v in previous.items()}
+            updated[kind] = sorted(items | {norm})
+            self._rules = updated
+            try:
+                self.save()
+            except Exception:
+                self._rules = previous
+                raise
         return True
 
     def trust_app(self, name):
@@ -190,13 +210,20 @@ class RuleStore:
         return self._add_rule("flagged_keywords", kw)
 
     def remove_rule(self, kind, value):
-        """Remove a rule value from the given rule kind."""
+        """Remove a rule value from the given rule kind transactionally."""
         if kind not in self.RULE_KINDS:
             raise ValueError(f"Unknown rule kind: {kind}")
         norm = self._normalize(value)
         if norm in self._rules[kind]:
-            self._rules[kind] = [x for x in self._rules[kind] if x != norm]
-            self.save()
+            previous = self._rules
+            updated = {k: list(v) for k, v in previous.items()}
+            updated[kind] = [x for x in previous[kind] if x != norm]
+            self._rules = updated
+            try:
+                self.save()
+            except Exception:
+                self._rules = previous
+                raise
             return True
         return False
 

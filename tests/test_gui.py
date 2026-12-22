@@ -3752,6 +3752,125 @@ class TestSettingsPersistence(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(app.notify_enabled)
         self.assertEqual(app.grace_sec, 30.0)
         self.assertFalse(app._settings["notify"])
+        self.assertIn("Couldn't save settings", app.feedback.label)
+        self.assertIn("this session only", app.feedback.label)
+
+    def test_persist_error_on_goal_change_warns_and_keeps_live_goal(self):
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        settings_path = self._make_settings_path()
+        app = gui.App(
+            "python coding",
+            1.0,
+            rules_path=self._make_rules_path(),
+            settings=dict(gui.settings_store.DEFAULTS),
+            settings_path=settings_path,
+        )
+        with mock.patch.object(
+            gui.settings_store,
+            "update_settings",
+            side_effect=OSError("disk full"),
+        ):
+            app.task_entry.set_text("rust cargo")
+            app._apply_task(None)
+        self.assertEqual(app.task_keywords, "rust cargo")
+        self.assertEqual(app._settings["task"], "rust cargo")
+        self.assertIn("Couldn't save settings", app.feedback.label)
+
+
+class TestPersistenceFailures(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.rules_path = self._make_rules_path()
+
+    def test_rule_save_errors_are_reported_without_crashing(self):
+        app = gui.App("python coding", 1.0, rules_path=self.rules_path)
+        app._last_sample = {
+            "win_id": "0x1",
+            "title": "Docs",
+            "cls": "firefox",
+            "proc": "firefox",
+            "idle_ms": 0,
+        }
+        app._update_app_buttons()
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            app._on_trust_app()
+        self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            app._on_flag_app()
+        self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertEqual(app.rules.list_rules()["flagged_apps"], [])
+
+    def test_manage_rules_add_and_remove_save_errors_are_reported(self):
+        app = gui.App("python coding", 1.0, rules_path=self.rules_path)
+        app.rules.trust_app("gimp")
+        app._on_manage_rules()
+        dlg = self.mocks["dialogs"][0]
+        content = dlg.get_content_area()
+        scw = content.children[0]
+        rules_box = scw.child
+        add_row = content.children[1]
+        _kind_combo, rule_entry, add_btn = add_row.children
+        add_cb = [cb for sig, cb in add_btn.connected if sig == "clicked"][0]
+        rule_entry.set_text("pytest")
+
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            add_cb(add_btn)
+        self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertNotIn("pytest", app.rules.list_rules()["trusted_apps"])
+
+        rm_btn = rules_box.children[0].children[1]
+        rm_cb = [cb for sig, cb in rm_btn.connected if sig == "clicked"][0]
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            rm_cb(rm_btn)
+        self.assertIn("Couldn't save rules", app.feedback.label)
+        self.assertIn("gimp", app.rules.list_rules()["trusted_apps"])
+
+    def test_monitor_persist_error_warning_is_throttled(self):
+        app = gui.App(
+            "python coding",
+            1.0,
+            grace_sec=60.0,
+            rules_path=self.rules_path,
+        )
+        sample = {
+            "win_id": "0x1",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "idle_ms": 50,
+        }
+        timestamps = iter([1000.0, 1001.0, 1061.0])
+        fake_time = types.SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: next(timestamps),
+            strftime=time.strftime,
+        )
+        with (
+            mock.patch.object(gui, "time", fake_time),
+            mock.patch(
+                "focus_guard.state.write_state",
+                side_effect=OSError("disk full"),
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app._on_sample(app._generation, sample)
+            self.assertIn("Couldn't save Focus Guard data", app.feedback.label)
+            app.feedback.set_label("sentinel")
+            app._on_sample(app._generation, sample)
+            self.assertEqual(app.feedback.label, "sentinel")
+            app._on_sample(app._generation, sample)
+            self.assertIn("Couldn't save Focus Guard data", app.feedback.label)
 
 
 class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):

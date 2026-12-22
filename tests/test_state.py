@@ -256,6 +256,36 @@ class TestStatePersistence(unittest.TestCase):
         self.assertNotIn("task", records[0])
         self.assertEqual(records[1]["task"], "write unit tests")
 
+    def test_quarantine_file_renames_and_avoids_collisions(self):
+        path = os.path.join(self.tmp.name, "rules.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("corrupt")
+        existing = f"{path}.corrupt-20261222T000000Z"
+        with open(existing, "w", encoding="utf-8") as f:
+            f.write("older")
+
+        with mock.patch.object(
+            state.time, "strftime", return_value="20261222T000000Z"
+        ):
+            moved = state.quarantine_file(path)
+
+        self.assertEqual(moved, f"{existing}-1")
+        self.assertFalse(os.path.exists(path))
+        with open(moved, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "corrupt")
+        with open(existing, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "older")
+        self.assertIsNone(state.quarantine_file(os.path.join(self.tmp.name, "missing")))
+        self.assertIsNone(state.quarantine_file(self.tmp.name))
+
+    def test_quarantine_file_best_effort_on_rename_failure(self):
+        path = os.path.join(self.tmp.name, "rules.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("corrupt")
+        with mock.patch.object(state.os, "replace", side_effect=OSError("locked")):
+            self.assertIsNone(state.quarantine_file(path))
+        self.assertTrue(os.path.exists(path))
+
     def test_request_show_roundtrip_and_consume_once(self):
         request = os.path.join(self.tmp.name, "show.request")
         state.request_show(request)

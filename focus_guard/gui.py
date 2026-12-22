@@ -58,6 +58,10 @@ from .session import (  # noqa: E402
     normalize_grace_sec,
 )
 _HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed")
+PERSIST_WARNING_SEC = 60.0
+SETTINGS_SAVE_WARNING = (
+    "Couldn't save settings — change is active for this session only"
+)
 _CSS = b"""
 .fg-card {
     background-color: @theme_base_color;
@@ -249,6 +253,7 @@ class App:
         self._alert_q = queue.Queue()
         self._last_sample = None
         self._last_result = None
+        self._last_persist_warning_ts = None
         self._last_title = None
         self._last_hero_state = "READY"
         self._last_why_text = "Why: Waiting for active window…"
@@ -1087,6 +1092,20 @@ class App:
         self._persist_setting("first_run_hint_dismissed", True)
         self._sync_hint_visibility()
 
+    def _maybe_warn_persist_error(self, now_mono):
+        """Throttled feedback when state/log persistence fails mid-session."""
+        err = getattr(self.monitor, "last_persist_error", None)
+        if not isinstance(err, OSError):
+            return False
+        last = getattr(self, "_last_persist_warning_ts", None)
+        if last is not None and (float(now_mono) - last) < PERSIST_WARNING_SEC:
+            return False
+        self._last_persist_warning_ts = float(now_mono)
+        self.feedback.set_label(
+            "Couldn't save Focus Guard data — monitoring continues"
+        )
+        return True
+
     def _on_compact_toggled(self, btn):
         if self._updating_compact_btn:
             return
@@ -1532,14 +1551,19 @@ class App:
             )
 
     def _persist_setting(self, key, value):
-        """Update the in-memory settings and persist when a path is configured."""
+        """Update in-memory settings and persist; warn and return False on failure."""
         self._settings[key] = value
         if not self._settings_path:
-            return
+            return True
         try:
             settings_store.update_settings(self._settings_path, **{key: value})
         except (OSError, TypeError, ValueError):
-            pass
+            self._warn_settings_not_saved()
+            return False
+        return True
+
+    def _warn_settings_not_saved(self):
+        self.feedback.set_label(SETTINGS_SAVE_WARNING)
 
     def _on_notify_toggled(self, btn):
         self.notify_enabled = bool(btn.get_active())
@@ -1563,8 +1587,8 @@ class App:
         sec = float(values[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
-        self._persist_setting("grace_sec", sec)
-        self.feedback.set_label(f"Alert delay set to {sec:g}s")
+        if self._persist_setting("grace_sec", sec):
+            self.feedback.set_label(f"Alert delay set to {sec:g}s")
 
     def _clear_history(self, *_args):
         self.items.clear()
@@ -1661,7 +1685,7 @@ class App:
             self.feedback.set_label("Please enter what you're working on")
             return
         self._active_task_text = self.task_keywords
-        self._persist_setting("task", self.task_keywords)
+        persisted = self._persist_setting("task", self.task_keywords)
         self._sync_goal_dirty_state()
         self._update_preset_state()
         self._generation += 1
@@ -1707,9 +1731,12 @@ class App:
                 )
         self._last_result = None
         self._update_app_buttons()
-        self.feedback.set_label(
-            f"Goal set — matching: {', '.join(self.task.tokens)}"
-        )
+        if persisted:
+            self.feedback.set_label(
+                f"Goal set — matching: {', '.join(self.task.tokens)}"
+            )
+        else:
+            self._warn_settings_not_saved()
 
     def _on_trust_app(self, *args):
         if self._stopped:
@@ -1730,8 +1757,13 @@ class App:
         if not app_name:
             self.feedback.set_label("No active app to trust")
             return False
-        self.rules.remove_rule("flagged_apps", app_name)
-        self.rules.trust_app(app_name)
+        try:
+            self.rules.remove_rule("flagged_apps", app_name)
+            self.rules.trust_app(app_name)
+        except OSError as exc:
+            self.feedback.set_label(f"Couldn't save rules — {exc}")
+            self._update_app_buttons()
+            return False
         self.feedback.set_label(f"Trusted app '{app_name}'")
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
@@ -1742,8 +1774,13 @@ class App:
         if not app_name:
             self.feedback.set_label("No active app to flag")
             return
-        self.rules.remove_rule("trusted_apps", app_name)
-        self.rules.flag_app(app_name)
+        try:
+            self.rules.remove_rule("trusted_apps", app_name)
+            self.rules.flag_app(app_name)
+        except OSError as exc:
+            self.feedback.set_label(f"Couldn't save rules — {exc}")
+            self._update_app_buttons()
+            return
         self.feedback.set_label(f"Flagged app '{app_name}' as distraction")
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
@@ -1800,18 +1837,25 @@ class App:
                     lbl.set_xalign(0.0)
                     rm_btn = Gtk.Button(label="Remove")
                     _set_accessible(rm_btn, name=f"Remove {prefix} {val}")
-                    rm_btn.connect(
-                        "clicked",
-                        lambda _b, k=kind, v=val: (
-                            self.rules.remove_rule(k, v),
-                            self.feedback.set_label(f"Removed rule: {v}"),
-                            rebuild(),
-                            self._update_app_buttons(),
-                            self._reevaluate_last_sample(
-                                reset_to_on_task=k.startswith("flagged_")
-                            ),
-                        ),
-                    )
+
+                    def on_remove_rule(_b, k=kind, v=val):
+                        try:
+                            self.rules.remove_rule(k, v)
+                        except OSError as exc:
+                            self.feedback.set_label(
+                                f"Couldn't save rules — {exc}"
+                            )
+                            rebuild()
+                            self._update_app_buttons()
+                            return
+                        self.feedback.set_label(f"Removed rule: {v}")
+                        rebuild()
+                        self._update_app_buttons()
+                        self._reevaluate_last_sample(
+                            reset_to_on_task=k.startswith("flagged_")
+                        )
+
+                    rm_btn.connect("clicked", on_remove_rule)
                     row.pack_start(lbl, True, True, 0)
                     row.pack_start(rm_btn, False, False, 0)
                     rules_box.pack_start(row, False, False, 0)
@@ -1841,18 +1885,24 @@ class App:
             if not val or idx < 0 or idx >= len(kind_labels):
                 return
             kind_key, _prefix = kind_labels[idx]
-            if kind_key == "trusted_apps":
-                self.rules.remove_rule("flagged_apps", val)
-                self.rules.trust_app(val)
-            elif kind_key == "flagged_apps":
-                self.rules.remove_rule("trusted_apps", val)
-                self.rules.flag_app(val)
-            elif kind_key == "trusted_keywords":
-                self.rules.remove_rule("flagged_keywords", val)
-                self.rules.trust_keyword(val)
-            elif kind_key == "flagged_keywords":
-                self.rules.remove_rule("trusted_keywords", val)
-                self.rules.flag_keyword(val)
+            try:
+                if kind_key == "trusted_apps":
+                    self.rules.remove_rule("flagged_apps", val)
+                    self.rules.trust_app(val)
+                elif kind_key == "flagged_apps":
+                    self.rules.remove_rule("trusted_apps", val)
+                    self.rules.flag_app(val)
+                elif kind_key == "trusted_keywords":
+                    self.rules.remove_rule("flagged_keywords", val)
+                    self.rules.trust_keyword(val)
+                elif kind_key == "flagged_keywords":
+                    self.rules.remove_rule("trusted_keywords", val)
+                    self.rules.flag_keyword(val)
+            except OSError as exc:
+                self.feedback.set_label(f"Couldn't save rules — {exc}")
+                rebuild()
+                self._update_app_buttons()
+                return
             rule_entry.set_text("")
             self.feedback.set_label(f"Added rule: {val}")
             rebuild()
@@ -2016,6 +2066,7 @@ class App:
             reset_to_on_task=reset_to_on_task,
             now_mono=now_mono,
         )
+        self._maybe_warn_persist_error(now_mono)
         self._apply_evaluated_outcome(self._last_sample, outcome, now_mono=now_mono)
 
     def _apply_evaluated_outcome(self, sample, outcome, now_mono=None):
@@ -2172,6 +2223,7 @@ class App:
         if kind == "self_window":
             self._hide_nudge()
             return False
+        self._maybe_warn_persist_error(now_mono)
         if outcome.get("snooze_resumed"):
             self.snooze_btn.set_label(self._break_btn_label())
             self.feedback.set_label("Break ended — monitoring resumed")

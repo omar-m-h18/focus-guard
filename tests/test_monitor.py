@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from focus_guard.monitor import IDLE_THRESHOLD_MS, Monitor
 from focus_guard.state import read_state
@@ -432,6 +433,55 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(states, ["on_task", "snoozed", "on_task"])
         self.assertTrue(records[1].get("inactive"))
         self.assertTrue(records[1]["reason"].startswith("Monitoring paused"))
+
+    def test_write_state_failure_records_error_and_monitoring_continues(self):
+        mon = self._make_monitor(task="coding python", grace_sec=10.0)
+        on_sample = _sample(title="main.py", proc="code")
+        with mock.patch(
+            "focus_guard.state.write_state",
+            side_effect=OSError("read-only"),
+        ):
+            res = mon.step(on_sample, now_mono=100.0)
+        self.assertEqual(res["kind"], "evaluated")
+        self.assertTrue(res["eval"]["on_task"])
+        self.assertIsInstance(mon.last_persist_error, OSError)
+
+        res2 = mon.step(on_sample, now_mono=101.0)
+        self.assertEqual(res2["kind"], "evaluated")
+        self.assertIsNone(mon.last_persist_error)
+
+    def test_append_log_failure_records_error_for_evaluated_and_inactive(self):
+        mon = self._make_monitor(task="coding python", grace_sec=10.0)
+        on_sample = _sample(title="main.py", proc="code")
+        with mock.patch(
+            "focus_guard.state.append_log",
+            side_effect=OSError("disk full"),
+        ):
+            res = mon.step(on_sample, now_mono=100.0)
+            self.assertEqual(res["kind"], "evaluated")
+            self.assertIsInstance(mon.last_persist_error, OSError)
+
+        # First successful log resets tracking; an inactive marker failure
+        # is also recorded without breaking the state machine.
+        mon.step(on_sample, now_mono=101.0)
+        self.assertIsNone(mon.last_persist_error)
+        with mock.patch(
+            "focus_guard.state.append_log",
+            side_effect=OSError("disk full"),
+        ):
+            res = mon.step({"win_id": "0x0"}, now_mono=102.0)
+        self.assertEqual(res["kind"], "no_window")
+        self.assertIsInstance(mon.last_persist_error, OSError)
+
+    def test_mark_stopped_swallows_oserror_and_records_it(self):
+        mon = self._make_monitor(task="coding python", grace_sec=10.0)
+        mon.step(_sample(title="main.py", proc="code"), now_mono=100.0)
+        with mock.patch(
+            "focus_guard.state.mark_stopped",
+            side_effect=OSError("read-only"),
+        ):
+            mon.mark_stopped()
+        self.assertIsInstance(mon.last_persist_error, OSError)
 
     def test_reset_detector_preserves_recover_samples_and_repeat_sec(self):
         mon = self._make_monitor(task="coding python", grace_sec=12.0)

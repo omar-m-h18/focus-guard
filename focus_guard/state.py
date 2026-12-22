@@ -31,6 +31,28 @@ def ensure_dirs(state_dir=None):
     os.makedirs(state_dir or DEFAULT_STATE_DIR, exist_ok=True)
 
 
+def quarantine_file(path):
+    """Best-effort rename of a corrupt *path* to ``<path>.corrupt-<UTC>``.
+
+    Collisions add ``-1``, ``-2``, ... suffixes. Returns the quarantine path on
+    success or ``None`` when *path* is not a regular file or cannot be moved.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    base = f"{path}.corrupt-{stamp}"
+    candidate = base
+    suffix = 1
+    while os.path.exists(candidate):
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    try:
+        os.replace(path, candidate)
+    except OSError:
+        return None
+    return candidate
+
+
 def _replace_with_retry(src, dst, retries=5, delay=0.015):
     """Replace *dst* with *src*, retrying on ``PermissionError``."""
     attempts = max(1, retries)

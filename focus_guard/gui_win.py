@@ -41,6 +41,11 @@ from .session import (
     truncate_app_name,
 )
 
+PERSIST_WARNING_SEC = 60.0
+SETTINGS_SAVE_WARNING = (
+    "Couldn't save settings — change is active for this session only"
+)
+
 _BADGE_STYLES = {
     "fg-on": "background-color: #1f7a34; color: #ffffff;",
     "fg-grace": "background-color: #f2cc60; color: #1f2328;",
@@ -220,6 +225,7 @@ class WinApp:
         self._alert_q = queue.Queue()
         self._last_sample = None
         self._last_result = None
+        self._last_persist_warning_ts = None
         self._last_title = None
         self._last_hero_state = "READY"
         self._last_why_text = "Why: Waiting for active window…"
@@ -997,6 +1003,20 @@ class WinApp:
         self._persist_setting("first_run_hint_dismissed", True)
         self._sync_hint_visibility()
 
+    def _maybe_warn_persist_error(self, now_mono):
+        """Throttled feedback when state/log persistence fails mid-session."""
+        err = getattr(self.monitor, "last_persist_error", None)
+        if not isinstance(err, OSError):
+            return False
+        last = getattr(self, "_last_persist_warning_ts", None)
+        if last is not None and (float(now_mono) - last) < PERSIST_WARNING_SEC:
+            return False
+        self._last_persist_warning_ts = float(now_mono)
+        self.feedback.setText(
+            "Couldn't save Focus Guard data — monitoring continues"
+        )
+        return True
+
     def _on_compact_toggled(self, checked):
         if self._updating_compact_btn:
             return
@@ -1317,14 +1337,19 @@ class WinApp:
             )
 
     def _persist_setting(self, key, value):
-        """Update the in-memory settings and persist when a path is configured."""
+        """Update in-memory settings and persist; warn and return False on failure."""
         self._settings[key] = value
         if not self._settings_path:
-            return
+            return True
         try:
             settings_store.update_settings(self._settings_path, **{key: value})
         except (OSError, TypeError, ValueError):
-            pass
+            self._warn_settings_not_saved()
+            return False
+        return True
+
+    def _warn_settings_not_saved(self):
+        self.feedback.setText(SETTINGS_SAVE_WARNING)
 
     def _on_notify_toggled(self, checked):
         self.notify_enabled = bool(checked)
@@ -1347,8 +1372,8 @@ class WinApp:
         sec = float(values[idx])
         self.grace_sec = sec
         self.monitor.set_grace(sec)
-        self._persist_setting("grace_sec", sec)
-        self.feedback.setText(f"Alert delay set to {sec:g}s")
+        if self._persist_setting("grace_sec", sec):
+            self.feedback.setText(f"Alert delay set to {sec:g}s")
 
     def _clear_history(self):
         self.items.clear()
@@ -1408,13 +1433,12 @@ class WinApp:
             self.feedback.setText("Enter at least one keyword")
             return
         self._active_task_text = text
-        self._persist_setting("task", self.task_keywords)
+        persisted = self._persist_setting("task", self.task_keywords)
         self._generation += 1
         self._last_eval_ts = None
         self._last_result = None
         self._sync_goal_dirty_state()
         self._update_preset_state()
-        self.feedback.setText(f"Task updated: {text}")
         if self._paused:
             self._apply_visual_state(
                 hero_text="PAUSED",
@@ -1447,6 +1471,10 @@ class WinApp:
                 show_banner=False,
                 show_grace=False,
             )
+        if persisted:
+            self.feedback.setText(f"Task updated: {text}")
+        else:
+            self._warn_settings_not_saved()
         self._update_app_buttons()
 
     @QtCore.Slot(str)
@@ -1465,8 +1493,13 @@ class WinApp:
         if not app_name:
             self.feedback.setText("No active app to trust")
             return
-        self.rules.remove_rule("flagged_apps", app_name)
-        self.rules.trust_app(app_name)
+        try:
+            self.rules.remove_rule("flagged_apps", app_name)
+            self.rules.trust_app(app_name)
+        except OSError as exc:
+            self.feedback.setText(f"Couldn't save rules — {exc}")
+            self._update_app_buttons()
+            return
         self.feedback.setText(f"Trusted app '{app_name}'")
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
@@ -1476,8 +1509,13 @@ class WinApp:
         if not app_name:
             self.feedback.setText("No active app to flag")
             return
-        self.rules.remove_rule("trusted_apps", app_name)
-        self.rules.flag_app(app_name)
+        try:
+            self.rules.remove_rule("trusted_apps", app_name)
+            self.rules.flag_app(app_name)
+        except OSError as exc:
+            self.feedback.setText(f"Couldn't save rules — {exc}")
+            self._update_app_buttons()
+            return
         self.feedback.setText(f"Flagged app '{app_name}' as distraction")
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
@@ -1532,17 +1570,25 @@ class WinApp:
                     row.setSpacing(8)
                     lbl = QtWidgets.QLabel(f"{prefix}: {val}")
                     rm_btn = QtWidgets.QPushButton("Remove")
-                    rm_btn.clicked.connect(
-                        lambda _checked=False, k=kind, v=val: (
-                            self.rules.remove_rule(k, v),
-                            self.feedback.setText(f"Removed rule: {v}"),
-                            rebuild(),
-                            self._update_app_buttons(),
-                            self._reevaluate_last_sample(
-                                reset_to_on_task=k.startswith("flagged_")
-                            ),
+
+                    def on_remove_rule(_checked=False, k=kind, v=val):
+                        try:
+                            self.rules.remove_rule(k, v)
+                        except OSError as exc:
+                            self.feedback.setText(
+                                f"Couldn't save rules — {exc}"
+                            )
+                            rebuild()
+                            self._update_app_buttons()
+                            return
+                        self.feedback.setText(f"Removed rule: {v}")
+                        rebuild()
+                        self._update_app_buttons()
+                        self._reevaluate_last_sample(
+                            reset_to_on_task=k.startswith("flagged_")
                         )
-                    )
+
+                    rm_btn.clicked.connect(on_remove_rule)
                     row.addWidget(lbl, 1)
                     row.addWidget(rm_btn)
                     rules_layout.addWidget(row_widget)
@@ -1570,18 +1616,24 @@ class WinApp:
             if not val or idx < 0 or idx >= len(kind_labels):
                 return
             kind_key, _prefix = kind_labels[idx]
-            if kind_key == "trusted_apps":
-                self.rules.remove_rule("flagged_apps", val)
-                self.rules.trust_app(val)
-            elif kind_key == "flagged_apps":
-                self.rules.remove_rule("trusted_apps", val)
-                self.rules.flag_app(val)
-            elif kind_key == "trusted_keywords":
-                self.rules.remove_rule("flagged_keywords", val)
-                self.rules.trust_keyword(val)
-            elif kind_key == "flagged_keywords":
-                self.rules.remove_rule("trusted_keywords", val)
-                self.rules.flag_keyword(val)
+            try:
+                if kind_key == "trusted_apps":
+                    self.rules.remove_rule("flagged_apps", val)
+                    self.rules.trust_app(val)
+                elif kind_key == "flagged_apps":
+                    self.rules.remove_rule("trusted_apps", val)
+                    self.rules.flag_app(val)
+                elif kind_key == "trusted_keywords":
+                    self.rules.remove_rule("flagged_keywords", val)
+                    self.rules.trust_keyword(val)
+                elif kind_key == "flagged_keywords":
+                    self.rules.remove_rule("trusted_keywords", val)
+                    self.rules.flag_keyword(val)
+            except OSError as exc:
+                self.feedback.setText(f"Couldn't save rules — {exc}")
+                rebuild()
+                self._update_app_buttons()
+                return
             rule_entry.clear()
             self.feedback.setText(f"Added rule: {val}")
             rebuild()
@@ -1770,6 +1822,7 @@ class WinApp:
             reset_to_on_task=reset_to_on_task,
             now_mono=now_mono,
         )
+        self._maybe_warn_persist_error(now_mono)
         self._apply_evaluated_outcome(self._last_sample, outcome, now_mono=now_mono)
 
     def _apply_evaluated_outcome(self, sample, outcome, now_mono=None):
@@ -1921,6 +1974,7 @@ class WinApp:
         if kind == "self_window":
             self._hide_nudge()
             return
+        self._maybe_warn_persist_error(now_mono)
         if outcome.get("snooze_resumed"):
             self.snooze_btn.setText(self._break_btn_label())
             self.feedback.setText("Break ended — monitoring resumed")

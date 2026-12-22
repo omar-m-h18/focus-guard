@@ -40,6 +40,7 @@ class Monitor:
         self._last_inactive_kind = None
         self._has_logged = False
         self._stopped_logged = False
+        self.last_persist_error = None
 
     @staticmethod
     def _build_task(task_keywords):
@@ -120,11 +121,11 @@ class Monitor:
     def _mark_inactive(self, kind, sample, reason, now):
         """Write a single inactive boundary marker for the current pause kind."""
         if self._last_inactive_kind == kind:
-            return
+            return False
         if not self._has_logged:
             # Don't create a log file for a session with no evaluated activity.
             self._last_inactive_kind = kind
-            return
+            return False
         info = {
             "state": kind,
             "on_task": False,
@@ -133,11 +134,16 @@ class Monitor:
             "alert": False,
             "inactive": True,
         }
-        state.append_log(sample or {}, info, log_file=self._log_file)
+        try:
+            state.append_log(sample or {}, info, log_file=self._log_file)
+        except OSError as exc:
+            self.last_persist_error = exc
+            return False
         self._last_inactive_kind = kind
         self._last_log_signature = None
         self._last_log_now = now
         self._has_logged = True
+        return True
 
     def _maybe_log_evaluated(self, sample, info, now):
         """Persist on state/app/reason transitions, alerts, or heartbeat."""
@@ -165,10 +171,17 @@ class Monitor:
         info = self.detector.update(
             now * 1000.0, res["on_task"], reason=res["reason"]
         )
-        state.write_state(
-            sample, info, status="running", state_file=self._state_file
-        )
-        self._maybe_log_evaluated(sample, info, now)
+        self.last_persist_error = None
+        try:
+            state.write_state(
+                sample, info, status="running", state_file=self._state_file
+            )
+        except OSError as exc:
+            self.last_persist_error = exc
+        try:
+            self._maybe_log_evaluated(sample, info, now)
+        except OSError as exc:
+            self.last_persist_error = exc
         trigger_alert = bool(info["alert"])
         state_changed = info["state"] != self.prev_state
         self.prev_alert = info["alert"]
@@ -243,11 +256,14 @@ class Monitor:
     def mark_stopped(self):
         """Persist stopped status and close the log interval if activity was logged."""
         if self._has_logged and not self._stopped_logged:
-            self._mark_inactive(
+            if self._mark_inactive(
                 "stopped",
                 None,
                 "Monitoring stopped",
                 time.monotonic(),
-            )
-            self._stopped_logged = True
-        state.mark_stopped(state_file=self._state_file)
+            ):
+                self._stopped_logged = True
+        try:
+            state.mark_stopped(state_file=self._state_file)
+        except OSError as exc:
+            self.last_persist_error = exc

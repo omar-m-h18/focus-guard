@@ -105,6 +105,7 @@ def cmd_start(args):
             prev_sigbreak = signal.signal(signal.SIGBREAK, _stop)
 
         pause_kind = None
+        persist_warned = False
         print(
             f"focus-guard: started (keywords: {', '.join(mon.task.tokens)}; "
             f"interval={interval:g}s; grace={mon.detector.grace_sec:g}s; "
@@ -114,6 +115,14 @@ def cmd_start(args):
         while not stopped["flag"]:
             sample = signals.collect()
             outcome = mon.step(sample, now_mono=time.monotonic())
+            persist_error = getattr(mon, "last_persist_error", None)
+            if not persist_warned and isinstance(persist_error, OSError):
+                print(
+                    "focus-guard: warning: could not save state or activity log: "
+                    f"{persist_error}",
+                    file=sys.stderr,
+                )
+                persist_warned = True
             kind = outcome["kind"]
             if kind == "self_window":
                 pass
@@ -183,7 +192,10 @@ def cmd_start(args):
             if prev_sigint is not None:
                 signal.signal(signal.SIGINT, prev_sigint)
             if mon is not None:
-                mon.mark_stopped()
+                try:
+                    mon.mark_stopped()
+                except Exception:
+                    pass
         finally:
             state.release_lock(lock_fd)
     print("focus-guard: stopped")
@@ -452,9 +464,14 @@ def cmd_rules_list(_args):
 
 def _add_exclusive_rule(value, add_method_name, opposite_kind, empty_label, done_label):
     """Add *value* via *add_method_name* after removing it from *opposite_kind*."""
-    store = RuleStore()
-    store.remove_rule(opposite_kind, value)
-    if not getattr(store, add_method_name)(value):
+    try:
+        store = RuleStore()
+        store.remove_rule(opposite_kind, value)
+        added = getattr(store, add_method_name)(value)
+    except OSError as exc:
+        print(f"focus-guard: cannot save rules: {exc}", file=sys.stderr)
+        return 1
+    if not added:
         print(f"focus-guard: {empty_label} must not be empty", file=sys.stderr)
         return 1
     print(f"{done_label}: {value.strip().lower()}")
@@ -494,7 +511,12 @@ def cmd_rules_flag_keyword(args):
 
 
 def cmd_rules_remove(args):
-    if not RuleStore().remove_rule(args.kind, args.value):
+    try:
+        removed = RuleStore().remove_rule(args.kind, args.value)
+    except OSError as exc:
+        print(f"focus-guard: cannot save rules: {exc}", file=sys.stderr)
+        return 1
+    if not removed:
         print(
             f"focus-guard: rule not found in {args.kind}: {args.value}",
             file=sys.stderr,

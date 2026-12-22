@@ -84,14 +84,22 @@ def _resolve_path(path):
 def load_settings(path=None):
     """Load settings from *path*, merging valid values over defaults.
 
-    Missing, unreadable, corrupt, or non-object JSON files return defaults;
-    invalid individual values fall back to their default without raising.
+    Missing or unreadable files return defaults. Corrupt or non-object JSON
+    is preserved as ``<name>.corrupt-<UTC timestamp>`` before defaults are
+    returned, so a later save cannot silently overwrite the bad file. Invalid
+    individual values fall back to their default without raising.
     """
     resolved = _resolve_path(path)
     try:
         with open(resolved, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        state.quarantine_file(resolved)
+        return dict(DEFAULTS)
+    except OSError:
+        return dict(DEFAULTS)
+    if not isinstance(data, dict):
+        state.quarantine_file(resolved)
         return dict(DEFAULTS)
     return _normalize(data)
 

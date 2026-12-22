@@ -1145,6 +1145,124 @@ class TestWinApp(unittest.TestCase):
             )
             self.assertTrue(fallback_shown.wait(timeout=2.0))
 
+    def test_persist_errors_keep_live_setting_and_warn(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        settings_path = os.path.join(tmp.name, "settings.json")
+        app, _ = self._make_app(
+            task_keywords="python coding",
+            settings=dict(gui_win.settings_store.DEFAULTS),
+            settings_path=settings_path,
+        )
+        with mock.patch.object(
+            gui_win.settings_store,
+            "update_settings",
+            side_effect=OSError("disk full"),
+        ):
+            app.notify_chk.setChecked(False)
+        self.assertFalse(app.notify_enabled)
+        self.assertIs(app._settings["notify"], False)
+        self.assertIn("Couldn't save settings", app.feedback.text())
+        self.assertIn("this session only", app.feedback.text())
+
+        with mock.patch.object(
+            gui_win.settings_store,
+            "update_settings",
+            side_effect=OSError("disk full"),
+        ):
+            app.task_entry.setText("rust cargo")
+            app._apply_task()
+        self.assertEqual(app.task_keywords, "rust cargo")
+        self.assertIn("Couldn't save settings", app.feedback.text())
+
+    def test_rule_save_errors_are_reported_without_crashing(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        app._last_sample = {
+            "win_id": "0x1",
+            "title": "Docs",
+            "cls": "firefox",
+            "pid": 44,
+            "proc": "firefox",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app._update_app_buttons()
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            app._on_trust_app()
+        self.assertIn("Couldn't save rules", app.feedback.text())
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+
+        with mock.patch.object(
+            app.rules, "save", side_effect=OSError("read-only")
+        ):
+            app._on_flag_app()
+        self.assertIn("Couldn't save rules", app.feedback.text())
+        self.assertEqual(app.rules.list_rules()["flagged_apps"], [])
+
+        app.rules.trust_app("gimp")
+
+        def fake_rules_exec(dlg):
+            entry = dlg.findChild(QtWidgets.QLineEdit)
+            add_btn = next(
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Add rule"
+            )
+            entry.setText("pytest")
+            with mock.patch.object(
+                app.rules, "save", side_effect=OSError("read-only")
+            ):
+                add_btn.click()
+            self.assertIn("Couldn't save rules", app.feedback.text())
+            self.assertNotIn("pytest", app.rules.list_rules()["trusted_apps"])
+
+            rm_btns = [
+                b
+                for b in dlg.findChildren(QtWidgets.QPushButton)
+                if b.text() == "Remove"
+            ]
+            self.assertTrue(rm_btns)
+            with mock.patch.object(
+                app.rules, "save", side_effect=OSError("read-only")
+            ):
+                rm_btns[0].click()
+            self.assertIn("Couldn't save rules", app.feedback.text())
+            self.assertIn("gimp", app.rules.list_rules()["trusted_apps"])
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_rules_exec):
+            app._on_manage_rules()
+
+    def test_monitor_persist_error_warning_is_throttled(self):
+        app, _ = self._make_app(
+            task_keywords="python coding", grace_sec=60.0, nudge_enabled=False
+        )
+        sample = {
+            "win_id": "0x1",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "pid": 44,
+            "proc": "python",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        with mock.patch(
+            "focus_guard.state.write_state",
+            side_effect=OSError("disk full"),
+        ):
+            app._on_sample(app._generation, sample)
+            self.assertIn("Couldn't save Focus Guard data", app.feedback.text())
+            app.feedback.setText("sentinel")
+            app._on_sample(app._generation, sample)
+            self.assertEqual(app.feedback.text(), "sentinel")
+            app._last_persist_warning_ts -= 61.0
+            app._on_sample(app._generation, sample)
+            self.assertIn("Couldn't save Focus Guard data", app.feedback.text())
+
 
 if __name__ == "__main__":
     unittest.main()

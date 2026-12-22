@@ -181,6 +181,68 @@ class TestRuleStore(unittest.TestCase):
             store2 = RuleStore(path)
             self.assertEqual(store2.list_rules()["trusted_apps"], [])
 
+    def test_corrupt_and_non_object_json_is_quarantined(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for i, content in enumerate(("{invalid json", "[]", "null", '"text"')):
+                with self.subTest(content=content):
+                    path = os.path.join(tmpdir, f"rules-{i}.json")
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(content)
+                    with mock.patch(
+                        "focus_guard.state.time.strftime",
+                        return_value="20261222T000000Z",
+                    ):
+                        store = RuleStore(path)
+                    self.assertEqual(store.list_rules()["trusted_apps"], [])
+                    self.assertFalse(os.path.exists(path))
+                    backup = f"{path}.corrupt-20261222T000000Z"
+                    self.assertTrue(os.path.exists(backup))
+                    with open(backup, "r", encoding="utf-8") as f:
+                        self.assertEqual(f.read(), content)
+                    store.trust_app("firefox")
+                    with open(backup, "r", encoding="utf-8") as f:
+                        self.assertEqual(f.read(), content)
+
+    def test_failed_add_and_remove_restore_in_memory_rules(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            store.trust_app("firefox")
+
+            with mock.patch.object(store, "save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    store.flag_app("steam")
+            self.assertEqual(store.list_rules()["trusted_apps"], ["firefox"])
+            self.assertEqual(store.list_rules()["flagged_apps"], [])
+
+            with mock.patch.object(store, "save", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    store.remove_rule("trusted_apps", "firefox")
+            self.assertEqual(store.list_rules()["trusted_apps"], ["firefox"])
+
+    def test_save_replace_failure_leaves_existing_rules_file_untouched(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            store.trust_app("firefox")
+            with open(path, "r", encoding="utf-8") as f:
+                before = f.read()
+            with (
+                mock.patch(
+                    "focus_guard.matcher.os.replace",
+                    side_effect=OSError("read-only"),
+                ),
+                self.assertRaises(OSError),
+            ):
+                store.flag_app("steam")
+            self.assertEqual(store.list_rules()["flagged_apps"], [])
+            with open(path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), before)
+            leftovers = [
+                name for name in os.listdir(tmpdir) if name.startswith(".rules_")
+            ]
+            self.assertEqual(leftovers, [])
+
     def test_persistence_normalization_and_removal(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "rules.json")

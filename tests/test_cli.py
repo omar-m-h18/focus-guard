@@ -748,6 +748,53 @@ class TestStart(_CliTempStateMixin, unittest.TestCase):
         self.assertIsNotNone(reacquired)
         cli.state.release_lock(reacquired)
 
+    def test_start_warns_once_when_state_persistence_fails(self):
+        on_task = {
+            "win_id": "0x200",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "cwd": "/home/user/coding",
+            "url": None,
+            "idle_ms": 50,
+        }
+        with mock.patch.object(
+            cli.state, "write_state", side_effect=OSError("disk full")
+        ):
+            rc, out, err, _notify_mock, _bell_mock = self._run_start(
+                ["start", "--task", "python coding"],
+                [on_task, on_task, on_task],
+                [1000.0, 1001.0, 1002.0],
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("focus-guard: started", out)
+        self.assertEqual(err.count("could not save state or activity log"), 1)
+        self.assertIn("disk full", err)
+
+    def test_start_mark_stopped_failure_does_not_mask_original_error(self):
+        sample = {
+            "win_id": "0x200",
+            "title": "python coding",
+            "cls": "Alacritty",
+            "proc": "python",
+            "cwd": "/home/user/coding",
+            "url": None,
+            "idle_ms": 50,
+        }
+        with (
+            mock.patch.object(cli.signals, "collect", return_value=sample),
+            mock.patch.object(
+                cli.Monitor, "step", side_effect=RuntimeError("original")
+            ),
+            mock.patch.object(
+                cli.Monitor, "mark_stopped", side_effect=OSError("disk")
+            ),
+            mock.patch("signal.signal", side_effect=lambda _s, _h: None),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                cli.main(["start", "--task", "python coding"])
+        self.assertEqual(str(ctx.exception), "original")
+
     def test_start_restores_signal_handlers_on_exit_and_error(self):
         old_int = lambda *_args: None
         old_term = lambda *_args: None
@@ -1410,6 +1457,37 @@ class TestRules(_CliTempStateMixin, unittest.TestCase):
             rc = cli.main(["rules", "remove", "flagged_apps", "nonexistent"])
         self.assertEqual(rc, 1)
         self.assertIn("rule not found", err.getvalue())
+
+    def test_rules_commands_report_save_errors(self):
+        err = io.StringIO()
+        with (
+            mock.patch(
+                "focus_guard.matcher.RuleStore.save",
+                side_effect=OSError("read-only"),
+            ),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(["rules", "trust", "firefox"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot save rules", err.getvalue())
+        self.assertIn("read-only", err.getvalue())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["rules", "trust", "firefox"]), 0)
+        err2 = io.StringIO()
+        with (
+            mock.patch(
+                "focus_guard.matcher.RuleStore.save",
+                side_effect=OSError("read-only"),
+            ),
+            contextlib.redirect_stderr(err2),
+        ):
+            rc = cli.main(["rules", "remove", "trusted_apps", "firefox"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot save rules", err2.getvalue())
+        self.assertEqual(
+            cli.RuleStore().list_rules()["trusted_apps"], ["firefox"]
+        )
 
     def test_rules_empty_app_returns_1(self):
         for action in ("trust", "flag"):
