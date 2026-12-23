@@ -18,7 +18,7 @@ def _add_style_class(widget, cls_name):
         ctx.add_class(cls_name)
 
 
-def _set_accessible_name(widget, name):
+def _set_accessible_name(widget, name, description=None):
     acc_fn = getattr(widget, "get_accessible", None)
     if acc_fn is None:
         return
@@ -28,6 +28,10 @@ def _set_accessible_name(widget, name):
         return
     if acc is not None:
         acc.set_name(name)
+        if description is not None:
+            set_description = getattr(acc, "set_description", None)
+            if callable(set_description):
+                set_description(description)
 
 
 def _set_label_text(label, text):
@@ -66,11 +70,15 @@ class NudgeWindow:
             ("set_keep_above", True),
             ("set_skip_taskbar_hint", True),
             ("set_skip_pager_hint", True),
-            ("set_accept_focus", False),
+            ("set_accept_focus", True),
+            ("set_focus_on_map", False),
         ):
             fn = getattr(win, setter, None)
             if callable(fn):
                 fn(value)
+        set_can_focus = getattr(win, "set_can_focus", None)
+        if callable(set_can_focus):
+            set_can_focus(True)
         try:
             win.set_type_hint(gdk.WindowTypeHint.NOTIFICATION)
         except Exception:
@@ -146,18 +154,33 @@ class NudgeWindow:
 
         buttons = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=8)
         self._back_btn = gtk.Button(label="Back to task")
+        self._back_btn.set_can_focus(True)
         self._back_btn.connect("clicked", self._handle_back)
-        _set_accessible_name(self._back_btn, "Back to task")
+        _set_accessible_name(
+            self._back_btn,
+            "Back to task",
+            "Dismiss this nudge until the next alert",
+        )
         buttons.pack_start(self._back_btn, False, False, 0)
 
         self._trust_btn = gtk.Button(label="Trust this app")
+        self._trust_btn.set_can_focus(True)
         self._trust_btn.connect("clicked", self._handle_trust)
-        _set_accessible_name(self._trust_btn, "Trust this app")
+        _set_accessible_name(
+            self._trust_btn,
+            "Trust this app",
+            "Always treat the active application as on-task",
+        )
         buttons.pack_start(self._trust_btn, False, False, 0)
 
         self._break_btn = gtk.Button(label="Take a 5m break")
+        self._break_btn.set_can_focus(True)
         self._break_btn.connect("clicked", self._handle_break)
-        _set_accessible_name(self._break_btn, "Take a break")
+        _set_accessible_name(
+            self._break_btn,
+            "Take a break",
+            "Pause drift detection for a timed break",
+        )
         buttons.pack_end(self._break_btn, False, False, 0)
         outer.pack_start(buttons, False, False, 0)
 
@@ -194,6 +217,7 @@ class NudgeWindow:
         _set_accessible_name(
             self._trust_btn,
             copy.trust_label if trust_enabled else f"{copy.trust_label} (blocked)",
+            trust_hint,
         )
         _set_label_text(self._break_btn, copy.break_label)
         self._place_top_right()
@@ -203,6 +227,19 @@ class NudgeWindow:
         else:
             self._title.hide()
         self._visible = True
+        return True
+
+    def focus_card(self):
+        """Present the card and focus its Back-to-task button on request."""
+        if not self._visible:
+            return False
+        present = getattr(self._win, "present", None)
+        if callable(present):
+            try:
+                present()
+            except Exception:
+                pass
+        self._back_btn.grab_focus()
         return True
 
     def _place_top_right(self):

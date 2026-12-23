@@ -284,6 +284,7 @@ class App:
             ("<Control>p", self._accel_toggle_pause),
             ("<Control>b", self._accel_toggle_break),
             ("<Control>m", self._accel_toggle_compact),
+            ("<Control><Shift>n", self._accel_focus_nudge),
             ("Escape", self._accel_escape_hide),
         ):
             key, mods = Gtk.accelerator_parse(spec)
@@ -1142,10 +1143,40 @@ class App:
                 exp, expanded, expanded, 0, Gtk.PackType.START
             )
 
+    def _has_unsaved_goal_edit(self):
+        return bool(getattr(self, "_goal_dirty", False)) or (
+            self.task_entry.get_text().strip() != self.task_keywords.strip()
+        )
+
+    def _nudge_is_active(self):
+        nudge = self._nudge
+        if nudge is None:
+            return False
+        visible = getattr(nudge, "_visible", None)
+        if visible is not None:
+            return bool(visible)
+        return bool(getattr(nudge, "visible", False))
+
     def _accel_escape_hide(self, *_args):
+        if self._has_unsaved_goal_edit():
+            self.task_entry.set_text(self.task_keywords)
+            self._sync_goal_dirty_state()
+            self.feedback.set_label("Edits reverted")
+            return True
+        if self._nudge_is_active():
+            self._dismiss_nudge()
+            return True
         if self._tray is not None:
             self._hide_to_tray()
             return True
+        return False
+
+    def _accel_focus_nudge(self, *_args):
+        if not self._nudge_is_active():
+            return False
+        focus_card = getattr(self._nudge, "focus_card", None)
+        if callable(focus_card):
+            return bool(focus_card())
         return False
 
     def _on_delete_event(self, *_args):
@@ -1641,7 +1672,7 @@ class App:
 
     def _on_task_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
-            if not self._goal_dirty:
+            if not self._has_unsaved_goal_edit():
                 return False
             self.task_entry.set_text(self.task_keywords)
             self._sync_goal_dirty_state()

@@ -544,6 +544,11 @@ class _FakeNudgeWindow:
         self.hide_calls = 0
         self.show_result = True
         self.show_exc = None
+        self.focus_calls = 0
+
+    def focus_card(self):
+        self.focus_calls += 1
+        return bool(self.visible)
 
     def show_copy(self, copy):
         self.show_calls += 1
@@ -3258,6 +3263,59 @@ class TestNudgeCardFlow(_HeadlessGuiMixin, unittest.TestCase):
                 self.app._generation, {"pid": os.getpid(), "win_id": "0x1"}
             )
         self.assertFalse(nudge.visible)
+
+    def test_escape_precedence_and_nudge_focus_shortcut(self):
+        self.app._apply_evaluated_outcome(
+            self.sample, self._make_nudge_outcome(), now_mono=10.0
+        )
+        nudge = self.mocks["nudge_windows"][-1]
+        self.assertTrue(nudge.visible)
+
+        accel = self.mocks["accel_groups"][0]
+        by_key = {(k, m): cb for k, m, _flags, cb in accel.bindings}
+        key_n, mods_n = gui.Gtk.accelerator_parse("<Control><Shift>n")
+        self.assertIn((key_n, mods_n), by_key)
+        self.assertTrue(
+            by_key[(key_n, mods_n)](accel, self.app.win, key_n, mods_n)
+        )
+        self.assertEqual(nudge.focus_calls, 1)
+
+        key_esc, mods_esc = gui.Gtk.accelerator_parse("Escape")
+        self.assertIn((key_esc, mods_esc), by_key)
+        escape_cb = by_key[(key_esc, mods_esc)]
+
+        # 1) Dirty goal edit wins: revert the entry, keep the nudge card.
+        self.app.task_entry.set_text("rust cargo")
+        self.app._on_task_entry_changed()
+        self.assertTrue(self.app._goal_dirty)
+        with mock.patch.object(self.app, "_hide_to_tray") as hide_m:
+            self.app._tray = object()
+            try:
+                self.assertTrue(
+                    escape_cb(accel, self.app.win, key_esc, mods_esc)
+                )
+                self.assertEqual(
+                    self.app.task_entry.get_text(), "python terminal"
+                )
+                self.assertFalse(self.app._goal_dirty)
+                self.assertTrue(nudge.visible)
+                hide_m.assert_not_called()
+
+                # 2) Clean edit with active nudge: Escape dismisses the card.
+                self.assertTrue(
+                    escape_cb(accel, self.app.win, key_esc, mods_esc)
+                )
+                self.assertFalse(nudge.visible)
+                self.assertTrue(self.app._nudge_episode.dismissed)
+                hide_m.assert_not_called()
+
+                # 3) No nudge active: Escape hides to the tray.
+                self.assertTrue(
+                    escape_cb(accel, self.app.win, key_esc, mods_esc)
+                )
+                hide_m.assert_called_once_with()
+            finally:
+                self.app._tray = None
 
     def test_trust_and_break_card_buttons_and_settings_toggle(self):
         # Trust button uses the last sampled app and flips the verdict.

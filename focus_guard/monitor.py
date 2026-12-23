@@ -168,6 +168,7 @@ class Monitor:
     def _evaluate_sample(self, sample, now, snooze_resumed=False):
         sample = sample or {}
         res = self.evaluator.evaluate(self.task, sample, self.rules)
+        self.detector.resume(now * 1000.0)
         info = self.detector.update(
             now * 1000.0, res["on_task"], reason=res["reason"]
         )
@@ -222,7 +223,8 @@ class Monitor:
             self._snooze_resumed_pending = False
 
         if not signals.has_active_window(sample):
-            self._reset_detector()
+            self.prev_alert = False
+            self.detector.pause(now * 1000.0)
             self._mark_inactive(
                 "no_window",
                 sample,
@@ -235,7 +237,8 @@ class Monitor:
             sample.get("idle_ms") is not None
             and sample.get("idle_ms") > IDLE_THRESHOLD_MS
         ):
-            self._reset_detector()
+            self.prev_alert = False
+            self.detector.pause(now * 1000.0)
             self._mark_inactive(
                 "idle",
                 sample,

@@ -16,9 +16,13 @@ class _Style:
 class _Acc:
     def __init__(self):
         self.name = None
+        self.description = None
 
     def set_name(self, name):
         self.name = name
+
+    def set_description(self, description):
+        self.description = description
 
 
 class _Widget:
@@ -29,6 +33,10 @@ class _Widget:
         self.visible = True
         self.sensitive = True
         self.tooltip_text = None
+        self.grab_focus_calls = 0
+
+    def grab_focus(self):
+        self.grab_focus_calls += 1
 
     def set_sensitive(self, sensitive):
         self.sensitive = bool(sensitive)
@@ -61,6 +69,10 @@ class _Window(_Widget):
         self.shown = False
         self.hidden = False
         self.destroyed = False
+        self.presented = 0
+
+    def present(self):
+        self.presented += 1
 
     def __getattr__(self, name):
         if name.startswith("set_"):
@@ -299,7 +311,9 @@ class TestNudgeWindow(unittest.TestCase):
         self.assertTrue(top.props["keep_above"])
         self.assertTrue(top.props["skip_taskbar_hint"])
         self.assertTrue(top.props["skip_pager_hint"])
-        self.assertFalse(top.props["accept_focus"])
+        self.assertTrue(top.props["accept_focus"])
+        self.assertFalse(top.props["focus_on_map"])
+        self.assertTrue(top.props["can_focus"])
         self.assertEqual(top.props["type_hint"], _Gdk.WindowTypeHint.NOTIFICATION)
         self.assertEqual(top.props["default_size"], (nudge_gtk.NUDGE_WIDTH, -1))
         self.assertIn("fg-nudge-window", top._style.classes)
@@ -307,6 +321,12 @@ class TestNudgeWindow(unittest.TestCase):
         self.assertEqual(win._app._acc.name, "Off-task application")
         self.assertEqual(win._why._acc.name, "Reason for drift alert")
         self.assertEqual(win._back_btn._acc.name, "Back to task")
+        self.assertTrue(win._back_btn.can_focus)
+        self.assertIn("Dismiss this nudge", win._back_btn._acc.description)
+        self.assertTrue(win._trust_btn.can_focus)
+        self.assertIn("on-task", win._trust_btn._acc.description)
+        self.assertTrue(win._break_btn.can_focus)
+        self.assertIn("timed break", win._break_btn._acc.description)
 
         win._back_btn.emit_clicked()
         win._trust_btn.emit_clicked()
@@ -335,14 +355,22 @@ class TestNudgeWindow(unittest.TestCase):
             "Always treat the active application as on-task",
         )
         self.assertEqual(win._trust_btn._acc.name, "Trust this app")
+        self.assertIn(
+            "on-task", win._trust_btn._acc.description
+        )
         self.assertEqual(win._break_btn.label, "Take a 5m break")
         self.assertEqual(win._win.moved, (100 + 1280 - 420 - 16, 50 + 16))
+
+        self.assertTrue(win.focus_card())
+        self.assertEqual(win._win.presented, 1)
+        self.assertEqual(win._back_btn.grab_focus_calls, 1)
 
         blocked = _sample_copy(blocked_keyword="youtube")
         self.assertTrue(win.show_copy(blocked))
         self.assertFalse(win._trust_btn.sensitive)
         self.assertIn("youtube", win._trust_btn.tooltip_text)
         self.assertEqual(win._trust_btn._acc.name, "Trust this app (blocked)")
+        self.assertIn("youtube", win._trust_btn._acc.description)
 
         win.hide()
         self.assertFalse(win._visible)

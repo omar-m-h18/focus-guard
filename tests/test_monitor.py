@@ -334,7 +334,7 @@ class TestMonitor(unittest.TestCase):
         self.assertEqual(res["info"]["off_task_sec"], 0.0)
         self.assertFalse(res["trigger_alert"])
 
-    def test_idle_and_no_window_reset_detector_across_short_pauses(self):
+    def test_idle_pause_preserves_grace_countdown_across_long_pause(self):
         mon = self._make_monitor(task="coding python", grace_sec=60.0)
         off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
         idle_sample = _sample(
@@ -344,33 +344,81 @@ class TestMonitor(unittest.TestCase):
             idle_ms=IDLE_THRESHOLD_MS + 1,
         )
 
-        # 20s off-task, then 35s idle (< grace_sec=60s)
+        # 20s off-task, then a 380s idle pause (well beyond grace_sec=60s).
         mon.step(off_sample, now_mono=100.0)
         r_pre = mon.step(off_sample, now_mono=120.0)
         self.assertEqual(r_pre["info"]["off_task_sec"], 20.0)
-
         self.assertEqual(
-            mon.step(idle_sample, now_mono=155.0),
+            mon.step(idle_sample, now_mono=120.0),
             {"kind": "idle", "snooze_resumed": False},
         )
 
-        # After idle ends, off_task_sec restarts from 0.0
-        r_after_idle = mon.step(off_sample, now_mono=156.0)
+        # Pause time is excluded: the 20s grace countdown survives.
+        r_after_idle = mon.step(off_sample, now_mono=500.0)
         self.assertEqual(r_after_idle["info"]["state"], "on_task")
-        self.assertEqual(r_after_idle["info"]["off_task_sec"], 0.0)
+        self.assertEqual(r_after_idle["info"]["off_task_sec"], 20.0)
+        self.assertFalse(r_after_idle["trigger_alert"])
 
-        # 20s off-task, then no_window pause (< grace_sec=60s)
-        r_pre2 = mon.step(off_sample, now_mono=176.0)
-        self.assertEqual(r_pre2["info"]["off_task_sec"], 20.0)
+        # Remaining 40s off-task still triggers strayed + alert on schedule.
+        r_stray = mon.step(off_sample, now_mono=540.0)
+        self.assertEqual(r_stray["info"]["state"], "strayed")
+        self.assertTrue(r_stray["trigger_alert"])
+        self.assertEqual(r_stray["info"]["off_task_sec"], 60.0)
+
+    def test_no_window_flicker_and_long_pause_preserve_strayed_state(self):
+        mon = self._make_monitor(task="coding python", grace_sec=10.0)
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+
+        # A single 0x0/no-window flicker cannot restart the grace clock.
+        mon.step(off_sample, now_mono=100.0)
+        mon.step(off_sample, now_mono=108.0)
         self.assertEqual(
-            mon.step({"win_id": "0x0"}, now_mono=190.0),
+            mon.step({"win_id": "0x0"}, now_mono=109.0),
             {"kind": "no_window", "snooze_resumed": False},
         )
+        r_resumed = mon.step(off_sample, now_mono=110.0)
+        self.assertEqual(r_resumed["info"]["state"], "on_task")
+        self.assertEqual(r_resumed["info"]["off_task_sec"], 9.0)
+        r_stray = mon.step(off_sample, now_mono=111.0)
+        self.assertEqual(r_stray["info"]["state"], "strayed")
+        self.assertTrue(r_stray["trigger_alert"])
 
-        # After window returns, off_task_sec restarts from 0.0
-        r_after_nowin = mon.step(off_sample, now_mono=191.0)
-        self.assertEqual(r_after_nowin["info"]["state"], "on_task")
-        self.assertEqual(r_after_nowin["info"]["off_task_sec"], 0.0)
+        # Long no-window pause preserves strayed state and alert backoff.
+        mon2 = self._make_monitor(task="coding python", grace_sec=10.0)
+        mon2.detector.repeat_sec = 5.0
+        mon2.step(off_sample, now_mono=100.0)
+        first = mon2.step(off_sample, now_mono=110.0)
+        self.assertTrue(first["trigger_alert"])
+        self.assertEqual(first["info"]["state"], "strayed")
+        mon2.step(off_sample, now_mono=111.0)
+        self.assertEqual(
+            mon2.step({"win_id": "0x0"}, now_mono=112.0),
+            {"kind": "no_window", "snooze_resumed": False},
+        )
+        resumed = mon2.step(off_sample, now_mono=500.0)
+        self.assertEqual(resumed["info"]["state"], "strayed")
+        self.assertFalse(resumed["trigger_alert"])
+        self.assertEqual(resumed["info"]["alert_count"], 1)
+        # Only 2s (pause excluded) of the 5s repeat interval elapsed.
+        self.assertTrue(mon2.step(off_sample, now_mono=504.0)["trigger_alert"])
+        self.assertEqual(mon2.detector.state, "strayed")
+
+    def test_recovery_after_pause_keeps_recovering_samples(self):
+        mon = self._make_monitor(task="coding python", grace_sec=10.0)
+        off_sample = _sample(title="YouTube", proc="firefox", cls="firefox")
+        on_sample = _sample(title="main.py", proc="code")
+        mon.step(off_sample, now_mono=100.0)
+        mon.step(off_sample, now_mono=110.0)
+        self.assertEqual(mon.detector.state, "strayed")
+        mon.step({"win_id": "0x0"}, now_mono=111.0)
+
+        first_on = mon.step(on_sample, now_mono=400.0)
+        self.assertEqual(first_on["info"]["state"], "strayed")
+        self.assertTrue(first_on["info"]["recovering"])
+        second_on = mon.step(on_sample, now_mono=401.0)
+        self.assertEqual(second_on["info"]["state"], "on_task")
+        self.assertTrue(second_on["state_changed"])
+        self.assertFalse(second_on["trigger_alert"])
 
     def test_heartbeat_logs_only_when_due_or_state_changes(self):
         mon = self._make_monitor(task="coding python", grace_sec=60.0)

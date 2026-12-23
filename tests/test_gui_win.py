@@ -118,9 +118,9 @@ class TestWinApp(unittest.TestCase):
         self.assertEqual(app.task_keywords, "python coding")
         self.assertEqual(app.win.windowTitle(), "Focus Guard — Ready")
         self.assertEqual(app.hero_state.text(), "READY")
-        self.assertEqual(app.apply_btn.text(), "Set Goal")
-        self.assertEqual(app.pause_btn.text(), "Pause monitoring")
-        self.assertEqual(app.snooze_btn.text(), "Break 5m")
+        self.assertEqual(app.apply_btn.text(), "Set &Goal")
+        self.assertEqual(app.pause_btn.text(), "&Pause monitoring")
+        self.assertEqual(app.snooze_btn.text(), "&Break 5m")
         self.assertFalse(app.trust_btn.isEnabled())
         self.assertFalse(app.flag_btn.isEnabled())
 
@@ -467,13 +467,13 @@ class TestWinApp(unittest.TestCase):
 
         app.task_entry.setText("rust cargo")
         self.assertTrue(app._goal_dirty)
-        self.assertEqual(app.apply_btn.text(), "Set Goal *")
+        self.assertEqual(app.apply_btn.text(), "Set &Goal *")
         self.assertTrue(app.feedback.text().startswith("Unapplied goal edit"))
 
         app.apply_btn.click()
         self.assertEqual(app.task_keywords, "rust cargo")
         self.assertFalse(app._goal_dirty)
-        self.assertEqual(app.apply_btn.text(), "Set Goal")
+        self.assertEqual(app.apply_btn.text(), "Set &Goal")
         self.assertEqual(app.hero_state.text(), "ON TASK")
         self.assertIn("Task updated: rust cargo", app.feedback.text())
 
@@ -494,21 +494,21 @@ class TestWinApp(unittest.TestCase):
         # Pause and resume
         app.pause_btn.setChecked(True)
         self.assertTrue(app._paused)
-        self.assertEqual(app.pause_btn.text(), "Resume monitoring")
+        self.assertEqual(app.pause_btn.text(), "&Resume monitoring")
         self.assertEqual(app.hero_state.text(), "PAUSED")
         self.assertEqual(app.win.windowTitle(), "Focus Guard — Paused")
 
         app.pause_btn.setChecked(False)
         self.assertFalse(app._paused)
-        self.assertEqual(app.pause_btn.text(), "Pause monitoring")
+        self.assertEqual(app.pause_btn.text(), "&Pause monitoring")
         self.assertEqual(app.hero_state.text(), "ON TASK")
 
         # Change snooze duration to 15m and start break
         app.snooze_combo.setCurrentIndex(2)
-        self.assertEqual(app.snooze_btn.text(), "Break 15m")
+        self.assertEqual(app.snooze_btn.text(), "&Break 15m")
         app.snooze_btn.click()
         self.assertGreater(app.monitor.snooze_remaining(), 0.0)
-        self.assertEqual(app.snooze_btn.text(), "End Break")
+        self.assertEqual(app.snooze_btn.text(), "End &Break")
         self.assertTrue(app.hero_state.text().startswith("SNOOZED"))
         self.assertEqual(app.win.windowTitle(), "Focus Guard — Snoozed")
 
@@ -517,13 +517,13 @@ class TestWinApp(unittest.TestCase):
         self.assertEqual(app.hero_state.text(), "PAUSED")
         app.pause_btn.setChecked(False)
         self.assertEqual(app.hero_state.text(), "SNOOZED")
-        self.assertEqual(app.snooze_btn.text(), "End Break")
+        self.assertEqual(app.snooze_btn.text(), "End &Break")
 
         # Cancel snooze
         app.snooze_btn.click()
         self.assertEqual(app.monitor.snooze_remaining(), 0.0)
         self.assertEqual(app.hero_state.text(), "ON TASK")
-        self.assertEqual(app.snooze_btn.text(), "Break 15m")
+        self.assertEqual(app.snooze_btn.text(), "&Break 15m")
 
     def test_trust_and_flag_buttons(self):
         app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
@@ -733,7 +733,7 @@ class TestWinApp(unittest.TestCase):
             settings=reloaded, settings_path=settings_path
         )
         self.assertTrue(restarted.hint_card.isHidden())
-        self.assertEqual(restarted.show_hint_btn.text(), "Show first-run tips")
+        self.assertEqual(restarted.show_hint_btn.text(), "Show first-run t&ips")
         self.assertEqual(
             restarted.show_hint_btn.accessibleName(), "Show first-run tips"
         )
@@ -770,7 +770,7 @@ class TestWinApp(unittest.TestCase):
             add_btn = next(
                 b
                 for b in dlg.findChildren(QtWidgets.QPushButton)
-                if b.text() == "Add rule"
+                if b.text() == "&Add rule"
             )
             type_lbl = next(
                 l for l in dlg.findChildren(QtWidgets.QLabel) if l.text() == "Rule &type:"
@@ -920,7 +920,7 @@ class TestWinApp(unittest.TestCase):
             entry = dlg.findChild(QtWidgets.QLineEdit)
             self.assertIsNotNone(entry)
             add_btn = next(
-                b for b in dlg.findChildren(QtWidgets.QPushButton) if b.text() == "Add rule"
+                b for b in dlg.findChildren(QtWidgets.QPushButton) if b.text() == "&Add rule"
             )
             entry.setText("slack.exe")
             add_btn.click()
@@ -1205,6 +1205,20 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(nudge._trust_btn.isEnabled())
         self.assertIn("youtube", nudge._trust_btn.toolTip())
         self.assertEqual(nudge._trust_btn.accessibleName(), "Trust this app (blocked)")
+        self.assertFalse(
+            bool(
+                nudge.windowFlags()
+                & QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+        )
+        self.assertTrue(
+            nudge.testAttribute(
+                QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating
+            )
+        )
+        for btn in (nudge._back_btn, nudge._trust_btn, nudge._break_btn):
+            self.assertTrue(btn.accessibleName())
+            self.assertTrue(btn.accessibleDescription())
         self.assertTrue(app._alert_q.empty())
 
         # Back to task dismisses the card and hides it.
@@ -1396,7 +1410,7 @@ class TestWinApp(unittest.TestCase):
             add_btn = next(
                 b
                 for b in dlg.findChildren(QtWidgets.QPushButton)
-                if b.text() == "Add rule"
+                if b.text() == "&Add rule"
             )
             entry.setText("pytest")
             with mock.patch.object(
@@ -1449,6 +1463,120 @@ class TestWinApp(unittest.TestCase):
             app._last_persist_warning_ts -= 61.0
             app._on_sample(app._generation, sample)
             self.assertIn("Couldn't save Focus Guard data", app.feedback.text())
+
+    def test_main_window_mnemonics_are_unique_and_match_gtk(self):
+        app, _ = self._make_app()
+        controls = [
+            app.apply_btn,
+            app.compact_btn,
+            app.pause_btn,
+            app.snooze_btn,
+            app.trust_btn,
+            app.flag_btn,
+            app.summary_btn,
+            app.manage_btn,
+            app.updates_btn,
+            app.settings_btn,
+            app.notify_chk,
+            app.nudge_chk,
+            app.sound_chk,
+            app.show_hint_btn,
+            app.expander_btn,
+            app.clear_btn,
+        ]
+        seen = {}
+        for widget in controls:
+            text = widget.text()
+            self.assertEqual(text.count("&"), 1, text)
+            letter = text[text.index("&") + 1].lower()
+            self.assertNotIn(letter, seen, f"{letter}: {text} vs {seen.get(letter)}")
+            seen[letter] = text
+        self.assertEqual(
+            set(seen), set("gcpbtfymusnaovhi")
+        )
+
+        labels = {
+            lbl.text(): lbl for lbl in app.win.findChildren(QtWidgets.QLabel)
+        }
+        goal_lbl = labels["&What are you working on:"]
+        self.assertIs(goal_lbl.buddy(), app.task_entry)
+        grace_lbl = labels["Nudge &delay:"]
+        self.assertIs(grace_lbl.buddy(), app.grace_combo)
+
+        app.task_entry.setText("rust cargo")
+        self.qt_app.processEvents()
+        self.assertEqual(app.apply_btn.text(), "Set &Goal *")
+        app.task_entry.setText("python coding")
+        self.qt_app.processEvents()
+        self.assertEqual(app.apply_btn.text(), "Set &Goal")
+
+        app.pause_btn.setChecked(True)
+        self.qt_app.processEvents()
+        self.assertEqual(app.pause_btn.text(), "&Resume monitoring")
+        self.assertNotIn(
+            app.pause_btn.text()[app.pause_btn.text().index("&") + 1].lower(),
+            set(seen) - {"p"},
+        )
+        app.pause_btn.setChecked(False)
+        self.qt_app.processEvents()
+        self.assertEqual(app.pause_btn.text(), "&Pause monitoring")
+
+        app._on_snooze_clicked()
+        self.assertEqual(app.snooze_btn.text(), "End &Break")
+        app._on_snooze_clicked()
+        self.assertEqual(app.snooze_btn.text(), "&Break 5m")
+
+    def test_nudge_shortcut_focus_and_escape_precedence(self):
+        app, _ = self._make_app(
+            task_keywords="python coding",
+            grace_sec=0.0,
+            tray_available=True,
+            nudge_enabled=True,
+        )
+        sample = {
+            "win_id": "0x10",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "pid": 77,
+            "proc": "firefox",
+            "cwd": None,
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.qt_app.processEvents()
+        nudge = app._nudge
+        self.assertIsNotNone(nudge)
+        self.assertTrue(nudge.isVisible())
+
+        self.assertTrue(app._accel_focus_nudge())
+        self.qt_app.processEvents()
+        self.assertEqual(nudge.focusWidget(), nudge._back_btn)
+        self.assertTrue(
+            nudge._back_btn.hasFocus()
+            or QtWidgets.QApplication.focusWidget() is nudge._back_btn
+        )
+
+        # 1) Dirty goal edit wins over an active nudge card.
+        app.task_entry.setText("rust cargo")
+        self.qt_app.processEvents()
+        self.assertTrue(app._goal_dirty)
+        app._accel_escape()
+        self.assertEqual(app.task_entry.text(), "python coding")
+        self.assertFalse(app._goal_dirty)
+        self.assertTrue(nudge.isVisible())
+
+        # 2) Clean edit with active nudge: Escape dismisses the card.
+        app._accel_escape()
+        self.qt_app.processEvents()
+        self.assertFalse(nudge.isVisible())
+        self.assertTrue(app._nudge_episode.dismissed)
+        self.assertTrue(app.win.isVisible())
+
+        # 3) No nudge active: Escape hides to the tray.
+        app._accel_escape()
+        self.qt_app.processEvents()
+        self.assertFalse(app.win.isVisible())
 
 
 if __name__ == "__main__":

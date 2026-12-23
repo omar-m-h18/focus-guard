@@ -21,13 +21,39 @@ class Detector:
         self._alert_count = 0
         self._last_alert_t = None
         self._last_t = None
+        self._paused_at = None
 
     def set_grace(self, grace_sec):
         """Update the off-task grace period threshold in seconds."""
         self.grace_sec = max(0.0, float(grace_sec))
 
+    def pause(self, t):
+        """Pause the grace/alert clock at epoch ms *t* (idempotent)."""
+        if self._paused_at is not None:
+            return False
+        paused = float(t)
+        self._paused_at = paused
+        self._last_t = paused
+        return True
+
+    def resume(self, t):
+        """Resume after :meth:`pause`, excluding paused time from all clocks."""
+        if self._paused_at is None:
+            return False
+        elapsed = max(0.0, float(t) - self._paused_at)
+        if self._off_since is not None:
+            self._off_since += elapsed
+        if self._last_alert_t is not None:
+            self._last_alert_t += elapsed
+        if self._last_t is not None:
+            self._last_t += elapsed
+        self._paused_at = None
+        return True
+
     def update(self, t, on_task, reason="") -> dict:
         """Update state machine with sample at epoch ms ``t`` and return status dict."""
+        if self._paused_at is not None:
+            self.resume(t)
         if self._last_t is not None and (t - self._last_t) > max(int(self.grace_sec * 1000), 2000):
             self._off_since = None
             self.state = "on_task"

@@ -46,7 +46,6 @@ class NudgeWindow(QtWidgets.QWidget):
             QtCore.Qt.WindowType.Tool
             | QtCore.Qt.WindowType.FramelessWindowHint
             | QtCore.Qt.WindowType.WindowStaysOnTopHint
-            | QtCore.Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -113,12 +112,18 @@ class NudgeWindow(QtWidgets.QWidget):
         self._back_btn = QtWidgets.QPushButton("Back to task")
         self._back_btn.setToolTip("Dismiss this nudge until the next alert")
         self._back_btn.setAccessibleName("Back to task")
+        self._back_btn.setAccessibleDescription(
+            "Dismiss this nudge until the next alert"
+        )
         self._back_btn.clicked.connect(self._handle_back)
         buttons.addWidget(self._back_btn)
 
         self._trust_btn = QtWidgets.QPushButton("Trust this app")
         self._trust_btn.setToolTip("Always treat the active application as on-task")
         self._trust_btn.setAccessibleName("Trust this app")
+        self._trust_btn.setAccessibleDescription(
+            "Always treat the active application as on-task"
+        )
         self._trust_btn.clicked.connect(self._handle_trust)
         buttons.addWidget(self._trust_btn)
 
@@ -126,6 +131,9 @@ class NudgeWindow(QtWidgets.QWidget):
         self._break_btn = QtWidgets.QPushButton("Take a 5m break")
         self._break_btn.setToolTip("Pause drift detection for a timed break")
         self._break_btn.setAccessibleName("Take a break")
+        self._break_btn.setAccessibleDescription(
+            "Pause drift detection for a timed break"
+        )
         self._break_btn.clicked.connect(self._handle_break)
         buttons.addWidget(self._break_btn)
         layout.addLayout(buttons)
@@ -171,6 +179,16 @@ class NudgeWindow(QtWidgets.QWidget):
         self.show()
         self.raise_()
         self._visible = True
+        return True
+
+    def focus_card(self):
+        """Bring the card forward and focus its Back-to-task button."""
+        if not self._visible:
+            return False
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._back_btn.setFocus(QtCore.Qt.FocusReason.ShortcutFocusReason)
         return True
 
     def _place_top_right(self):

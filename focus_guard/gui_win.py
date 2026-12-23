@@ -303,7 +303,7 @@ class WinApp:
         # Goal row
         goal_row = QtWidgets.QHBoxLayout()
         goal_row.setSpacing(8)
-        goal_lbl = QtWidgets.QLabel("What are you working on?")
+        goal_lbl = QtWidgets.QLabel("&What are you working on:")
         self.task_entry = QtWidgets.QLineEdit()
         self.task_entry.setText(self.task_keywords)
         self.task_entry.setPlaceholderText("e.g. antigravity terminal, python coding")
@@ -320,7 +320,7 @@ class WinApp:
         self.task_entry.returnPressed.connect(self._apply_task)
         self.task_entry.textChanged.connect(self._sync_goal_dirty_state)
 
-        self.apply_btn = QtWidgets.QPushButton("Set Goal")
+        self.apply_btn = QtWidgets.QPushButton("Set &Goal")
         self.apply_btn.setToolTip("Apply the goal and reset focus drift detection (Enter)")
         _set_accessible(
             self.apply_btn,
@@ -328,7 +328,7 @@ class WinApp:
         )
         self.apply_btn.clicked.connect(self._apply_task)
 
-        self.compact_btn = QtWidgets.QPushButton("Compact")
+        self.compact_btn = QtWidgets.QPushButton("&Compact")
         self.compact_btn.setCheckable(True)
         self.compact_btn.setToolTip("Toggle compact corner HUD mode (Ctrl+M)")
         _set_accessible(
@@ -418,7 +418,7 @@ class WinApp:
         # Primary action bar
         ctrl_row = QtWidgets.QHBoxLayout()
         ctrl_row.setSpacing(8)
-        self.pause_btn = QtWidgets.QPushButton("Pause monitoring")
+        self.pause_btn = QtWidgets.QPushButton("&Pause monitoring")
         self.pause_btn.setCheckable(True)
         self.pause_btn.setToolTip(
             "Pause or resume window sampling and drift detection (Ctrl+P)"
@@ -431,7 +431,7 @@ class WinApp:
         self.pause_btn.toggled.connect(self._on_pause_toggled)
         ctrl_row.addWidget(self.pause_btn)
 
-        self.snooze_btn = QtWidgets.QPushButton("Break 5m")
+        self.snooze_btn = QtWidgets.QPushButton("&Break 5m")
         self.snooze_btn.setToolTip(
             "Pause monitoring for a break with automatic resume (Ctrl+B)"
         )
@@ -469,7 +469,7 @@ class WinApp:
         sep.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
         ctrl_row.addWidget(sep)
 
-        self.trust_btn = QtWidgets.QPushButton("Trust this app")
+        self.trust_btn = QtWidgets.QPushButton("&Trust this app")
         self.trust_btn.setToolTip("Always treat the active application as on-task")
         _set_accessible(
             self.trust_btn, description="Trust the currently active application"
@@ -477,7 +477,7 @@ class WinApp:
         self.trust_btn.clicked.connect(lambda: self._on_trust_app())
         ctrl_row.addWidget(self.trust_btn)
 
-        self.flag_btn = QtWidgets.QPushButton("Flag as distraction")
+        self.flag_btn = QtWidgets.QPushButton("&Flag as distraction")
         self.flag_btn.setToolTip("Always treat the active application as a distraction")
         _set_accessible(
             self.flag_btn,
@@ -495,7 +495,7 @@ class WinApp:
         fb_row.setContentsMargins(0, 0, 0, 0)
         fb_row.setSpacing(8)
 
-        self.summary_btn = QtWidgets.QPushButton("Daily summary…")
+        self.summary_btn = QtWidgets.QPushButton("Daily summar&y…")
         self.summary_btn.setToolTip("View today's and 7-day focus summary")
         _set_accessible(
             self.summary_btn,
@@ -504,7 +504,7 @@ class WinApp:
         self.summary_btn.clicked.connect(self._on_show_summary)
         fb_row.addWidget(self.summary_btn)
 
-        self.manage_btn = QtWidgets.QPushButton("Manage rules…")
+        self.manage_btn = QtWidgets.QPushButton("&Manage rules…")
         self.manage_btn.setToolTip("View and remove saved trusted or flagged rules")
         _set_accessible(
             self.manage_btn,
@@ -513,7 +513,7 @@ class WinApp:
         self.manage_btn.clicked.connect(self._on_manage_rules)
         fb_row.addWidget(self.manage_btn)
 
-        self.updates_btn = QtWidgets.QPushButton("Updates")
+        self.updates_btn = QtWidgets.QPushButton("&Updates")
         self.updates_btn.setToolTip(
             "Open the GitHub Releases page to download the latest version"
         )
@@ -525,7 +525,7 @@ class WinApp:
         fb_row.addWidget(self.updates_btn)
         fb_row.addStretch(1)
 
-        self.settings_btn = QtWidgets.QPushButton("Settings")
+        self.settings_btn = QtWidgets.QPushButton("&Settings")
         self.settings_btn.setToolTip(
             "Configure notifications, alert sound, and nudge delay"
         )
@@ -540,7 +540,7 @@ class WinApp:
         pop_layout.setContentsMargins(10, 8, 10, 8)
         pop_layout.setSpacing(8)
 
-        self.notify_chk = QtWidgets.QCheckBox("Notifications")
+        self.notify_chk = QtWidgets.QCheckBox("&Notifications")
         self.notify_chk.setChecked(self.notify_enabled)
         self.notify_chk.setToolTip("Show desktop notifications when straying from task")
         _set_accessible(
@@ -550,7 +550,7 @@ class WinApp:
         self.notify_chk.toggled.connect(self._on_notify_toggled)
         pop_layout.addWidget(self.notify_chk)
 
-        self.nudge_chk = QtWidgets.QCheckBox("Show nudge card")
+        self.nudge_chk = QtWidgets.QCheckBox("Show nudge c&ard")
         self.nudge_chk.setChecked(self.nudge_enabled)
         self.nudge_chk.setToolTip(
             "Show an always-on-top Focus Guard card when straying from task"
@@ -562,7 +562,7 @@ class WinApp:
         self.nudge_chk.toggled.connect(self._on_nudge_toggled)
         pop_layout.addWidget(self.nudge_chk)
 
-        self.sound_chk = QtWidgets.QCheckBox("Sound")
+        self.sound_chk = QtWidgets.QCheckBox("S&ound")
         self.sound_chk.setChecked(self.sound)
         self.sound_chk.setToolTip("Play alert bell sound when straying from task")
         _set_accessible(
@@ -574,7 +574,7 @@ class WinApp:
 
         delay_row = QtWidgets.QHBoxLayout()
         delay_row.setSpacing(8)
-        grace_lbl = QtWidgets.QLabel("Nudge delay:")
+        grace_lbl = QtWidgets.QLabel("Nudge &delay:")
         self.grace_combo = QtWidgets.QComboBox()
         self._grace_values = [float(sec) for sec in GRACE_CHOICES]
         if not any(
@@ -595,11 +595,12 @@ class WinApp:
             description="Select seconds off-task before alerting",
         )
         self.grace_combo.currentIndexChanged.connect(self._on_grace_changed)
+        grace_lbl.setBuddy(self.grace_combo)
         delay_row.addWidget(grace_lbl)
         delay_row.addWidget(self.grace_combo)
         pop_layout.addLayout(delay_row)
 
-        self.show_hint_btn = QtWidgets.QPushButton("Show first-run tips")
+        self.show_hint_btn = QtWidgets.QPushButton("Show first-run t&ips")
         self.show_hint_btn.setToolTip("Show the first-run tips card again")
         _set_accessible(
             self.show_hint_btn,
@@ -656,7 +657,7 @@ class WinApp:
         exp_layout.setContentsMargins(0, 0, 0, 0)
         exp_layout.setSpacing(4)
 
-        self.expander_btn = QtWidgets.QPushButton("▶ Recent activity")
+        self.expander_btn = QtWidgets.QPushButton("▶ Recent acti&vity")
         self.expander_btn.setCheckable(True)
         self.expander_btn.setFlat(True)
         self.expander_btn.setStyleSheet("text-align: left; font-weight: 500;")
@@ -687,7 +688,7 @@ class WinApp:
 
         clear_row = QtWidgets.QHBoxLayout()
         clear_row.addStretch(1)
-        self.clear_btn = QtWidgets.QPushButton("Clear history")
+        self.clear_btn = QtWidgets.QPushButton("Clear &history")
         self.clear_btn.setToolTip(
             "Clear the activity log without resetting drift detection"
         )
@@ -737,6 +738,7 @@ class WinApp:
             ("Ctrl+P", self._accel_toggle_pause),
             ("Ctrl+B", self._accel_toggle_break),
             ("Ctrl+M", self._accel_toggle_compact),
+            ("Ctrl+Shift+N", self._accel_focus_nudge),
             ("Escape", self._accel_escape),
         ):
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self.win)
@@ -987,10 +989,30 @@ class WinApp:
         if self._compact != target:
             self._on_compact_toggled(target)
 
+    def _nudge_is_active(self):
+        nudge = self._nudge
+        if nudge is None:
+            return False
+        visible = getattr(nudge, "_visible", None)
+        if visible is not None:
+            return bool(visible)
+        return bool(getattr(nudge, "visible", False))
+
+    def _accel_focus_nudge(self):
+        if not self._nudge_is_active():
+            return False
+        focus_card = getattr(self._nudge, "focus_card", None)
+        if callable(focus_card):
+            return bool(focus_card())
+        return False
+
     def _accel_escape(self):
-        if self.task_entry.hasFocus() and self._goal_dirty:
+        if self._goal_dirty:
             self.task_entry.setText(self._active_task_text)
             self._sync_goal_dirty_state()
+            return
+        if self._nudge_is_active():
+            self._dismiss_nudge()
             return
         if self._tray is not None:
             self._hide_to_tray()
@@ -1045,7 +1067,7 @@ class WinApp:
 
     def _on_expander_toggled(self, expanded):
         self.expander_btn.setText(
-            "▼ Recent activity" if expanded else "▶ Recent activity"
+            "▼ Recent acti&vity" if expanded else "▶ Recent acti&vity"
         )
         self.activity_panel.setVisible(bool(expanded))
 
@@ -1111,17 +1133,19 @@ class WinApp:
             is_trusted = low in {r.lower() for r in all_rules.get("trusted_apps", ())}
             is_flagged = low in {r.lower() for r in all_rules.get("flagged_apps", ())}
             if blocker:
-                self.trust_btn.setText(f'Trust "{display}" (blocked)')
+                self.trust_btn.setText(f'&Trust "{display}" (blocked)')
             elif is_trusted:
-                self.trust_btn.setText(f'Trust "{display}" (Trusted ✓)')
+                self.trust_btn.setText(f'&Trust "{display}" (Trusted ✓)')
             else:
-                self.trust_btn.setText(f'Trust "{display}"')
+                self.trust_btn.setText(f'&Trust "{display}"')
             self.flag_btn.setText(
-                f'Flag "{display}" (Flagged)' if is_flagged else f'Flag "{display}"'
+                f'&Flag "{display}" (Flagged)'
+                if is_flagged
+                else f'&Flag "{display}"'
             )
         else:
-            self.trust_btn.setText("Trust this app")
-            self.flag_btn.setText("Flag as distraction")
+            self.trust_btn.setText("&Trust this app")
+            self.flag_btn.setText("&Flag as distraction")
         if blocker:
             hint = (
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
@@ -1177,13 +1201,16 @@ class WinApp:
     def _dismiss_nudge(self, *_args):
         self._nudge_episode.on_dismiss()
         self._hide_nudge()
+        return False
 
     def _trust_from_nudge(self, *_args):
         self._on_trust_app()
+        return False
 
     def _break_from_nudge(self, *_args):
         self._start_snooze()
         self._hide_nudge()
+        return False
 
     def _apply_visual_state(
         self,
@@ -1241,7 +1268,7 @@ class WinApp:
         if checked:
             self._paused = True
             self._last_eval_ts = None
-            self.pause_btn.setText("Resume monitoring")
+            self.pause_btn.setText("&Resume monitoring")
             self._apply_visual_state(
                 hero_text="PAUSED",
                 why_text="Monitoring paused by user",
@@ -1254,12 +1281,12 @@ class WinApp:
         else:
             self._paused = False
             self._last_eval_ts = None
-            self.pause_btn.setText("Pause monitoring")
+            self.pause_btn.setText("&Pause monitoring")
             self._generation += 1
             rem = self.monitor.snooze_remaining()
             if rem > 0:
                 mins = max(1, int((rem + 59) // 60))
-                self.snooze_btn.setText("End Break")
+                self.snooze_btn.setText("End &Break")
                 self._apply_visual_state(
                     hero_text="SNOOZED",
                     why_text=f"On break ({mins}m left)",
@@ -1289,7 +1316,7 @@ class WinApp:
 
     def _break_btn_label(self):
         mins = max(1, int(round(self._selected_snooze_sec() / 60)))
-        return f"Break {mins}m"
+        return f"&Break {mins}m"
 
     def _tray_break_label(self):
         return self._break_btn_label()
@@ -1316,7 +1343,7 @@ class WinApp:
                 self._paused = False
                 if self.pause_btn.isChecked():
                     self._set_pause_btn_active(False)
-                self.pause_btn.setText("Pause monitoring")
+                self.pause_btn.setText("&Pause monitoring")
             self._last_eval_ts = None
             self.snooze_btn.setText(self._break_btn_label())
             self.feedback.setText("Break ended — monitoring resumed")
@@ -1337,9 +1364,9 @@ class WinApp:
                 self._paused = False
                 if self.pause_btn.isChecked():
                     self._set_pause_btn_active(False)
-                self.pause_btn.setText("Pause monitoring")
+                self.pause_btn.setText("&Pause monitoring")
             self._last_eval_ts = None
-            self.snooze_btn.setText("End Break")
+            self.snooze_btn.setText("End &Break")
             self.feedback.setText(
                 f"Break started ({mins}m) — monitoring will auto-resume"
             )
@@ -1401,12 +1428,12 @@ class WinApp:
         dirty = self.task_entry.text().strip() != self._active_task_text.strip()
         self._goal_dirty = dirty
         if dirty:
-            self.apply_btn.setText("Set Goal *")
+            self.apply_btn.setText("Set &Goal *")
             self.feedback.setText(
                 "Unapplied goal edit — press Enter or click Set Goal to apply"
             )
         else:
-            self.apply_btn.setText("Set Goal")
+            self.apply_btn.setText("Set &Goal")
             if self.feedback.text().startswith("Unapplied goal edit"):
                 self.feedback.setText("")
 
@@ -1712,7 +1739,7 @@ class WinApp:
             description="Enter an app name or keyword to add",
         )
 
-        add_btn = QtWidgets.QPushButton("Add rule")
+        add_btn = QtWidgets.QPushButton("&Add rule")
         _set_accessible(
             add_btn,
             name="Add rule",

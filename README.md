@@ -160,7 +160,7 @@ flowchart LR
    3. User `trusted_apps` and `trusted_keywords`
    4. Goal keyword matching across `WM_CLASS`, `proc`, `title`, `cwd`, and `url` (exact tokens, 4+ char prefixes, and `APP_ALIASES` including `coding`, `writing`, `reading`, `studying`, `research`, `terminal`, `browser`)
 3. **Grace-period state machine (`detector.py`)**: Transitions `on_task` → `grace` → `strayed` after continuous off-task time reaches `grace_sec` (default `30s`), sends escalating alerts (`normal` → `critical`, with backoff), and recovers to `on_task` after `2` consecutive on-task samples.
-4. **Smart pauses**: Idle time `> 30s`, missing active windows (`0x0`), and focusing Focus Guard itself are skipped so they never cause false drift alerts.
+4. **Smart pauses**: Idle time `> 30s`, missing active windows (`0x0`), and focusing Focus Guard itself are skipped so they never cause false drift alerts. Idle/no-window pauses pause the grace/alert clock instead of resetting it: the countdown, strayed state, recovery samples, and repeat-alert backoff resume exactly where they left off, however long the pause lasted. A single `0x0`/idle flicker cannot restart or inflate the off-task clock.
 
 ---
 
@@ -185,7 +185,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
 - **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions from the full retained rolling history (sparse state-change + 15 s heartbeat entries, compressed 1 MiB segments pruned at 7 days / 20 MB).
 - **Updates button**: Opens the GitHub Releases page in your browser so you can download the latest installer or `.deb`.
-- **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. If a keyword block is driving the drift, **Trust this app** is disabled with a tooltip/accessible explanation because keyword rules outrank app trust. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
+- **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. The card does not grab focus when it appears, but can be clicked or focused deliberately with `Ctrl+Shift+N`; its buttons are keyboard-operable (Enter/Space) with accessible names/descriptions. If a keyword block is driving the drift, **Trust this app** is disabled with a tooltip/accessible explanation because keyword rules outrank app trust. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
 - **Actionable notifications & tray**: The OS notification is a fallback when the nudge card is disabled or unavailable. Linux `Notify 0.7` and Windows (`windows-toasts`) alerts use clear drift copy, **Trust this app** / **Snooze** actions reflecting your selected break duration, and critical urgency escalation on Windows. The alert sound is on by default in the desktop GUI (`--no-sound` mutes it). The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
 
 ### Keyboard Shortcuts
@@ -196,8 +196,11 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 | `Ctrl+P` | Pause / Resume monitoring |
 | `Ctrl+B` | Start / End timed break |
 | `Ctrl+M` | Toggle Compact HUD mode |
+| `Ctrl+Shift+N` | Focus the drift nudge card when visible |
 | `Ctrl+Q` | Quit Focus Guard |
-| `Esc` | Revert unsaved goal edit (in entry) or hide to tray |
+| `Esc` | Revert unsaved goal edit → dismiss active nudge card → hide to tray |
+
+The Windows Qt window also exposes matching `Alt` mnemonics across its main controls so keyboard and screen-reader users can reach every action without a mouse.
 
 ---
 

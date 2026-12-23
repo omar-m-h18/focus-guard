@@ -394,6 +394,55 @@ class TestDetector(unittest.TestCase):
         self.assertTrue(info["alert"])
         self.assertEqual(info["alert_count"], 1)
 
+    def test_pause_excludes_idle_time_and_preserves_grace(self):
+        det = Detector(grace_sec=8.0)
+        det.update(0, False)
+        det.update(4000, False)
+        self.assertTrue(det.pause(4000))
+        self.assertFalse(det.pause(5000))
+
+        # 100s pause: only the 4s already accrued counts toward grace.
+        self.assertTrue(det.resume(104000))
+        self.assertFalse(det.resume(105000))
+        info = det.update(104000, False)
+        self.assertEqual(info["state"], "on_task")
+        self.assertEqual(info["off_task_sec"], 4.0)
+        self.assertFalse(info["alert"])
+
+        info = det.update(108000, False)
+        self.assertEqual(info["state"], "strayed")
+        self.assertTrue(info["alert"])
+        self.assertEqual(info["off_task_sec"], 8.0)
+
+    def test_pause_preserves_strayed_state_and_repeat_schedule(self):
+        det = Detector(grace_sec=8.0, repeat_sec=5.0)
+        det.update(0, False)
+        first = det.update(8000, False)
+        self.assertTrue(first["alert"])
+        det.update(9000, False)
+        det.pause(9000)
+        det.resume(109000)
+
+        resumed = det.update(109000, False)
+        self.assertEqual(resumed["state"], "strayed")
+        self.assertFalse(resumed["alert"])
+        self.assertEqual(resumed["off_task_sec"], 9.0)
+        self.assertEqual(resumed["alert_count"], 1)
+
+        # Last alert shifted to 108000; only active time counts toward repeat.
+        self.assertFalse(det.update(112000, False)["alert"])
+        repeated = det.update(113000, False)
+        self.assertTrue(repeated["alert"])
+        self.assertEqual(repeated["alert_count"], 2)
+
+    def test_update_after_pause_auto_resumes(self):
+        det = Detector(grace_sec=8.0)
+        det.update(0, True)
+        det.pause(1000)
+        info = det.update(100000, True)
+        self.assertEqual(info["state"], "on_task")
+        self.assertIsNone(det._paused_at)
+
 
 if __name__ == "__main__":
     unittest.main()
