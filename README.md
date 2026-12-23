@@ -42,7 +42,7 @@ Focus Guard runs natively on **Windows 10/11** (Qt6) and **Linux/X11** (GTK3).
 ## Why Focus Guard?
 
 - **100% offline by design**: Zero `socket`, `urllib`, `http`, or `requests` imports anywhere in the codebase (enforced by CI). Window titles, process names, working directories, and logs never leave `~/.local/state/focus-guard/` on Linux (or `%LOCALAPPDATA%\focus-guard\` on Windows).
-- **Lightweight & deterministic**: Linux builds purely on Python 3.12+ stdlib and system GTK3 (`python3-gi`); Windows uses PySide6 (Qt6) and `windows-toasts`. No Electron, no cloud, no ML models.
+- **Lightweight & deterministic**: Linux builds purely on Python 3.12+ stdlib and system GTK3 (`python3-gi`); Windows uses PySide6 (Qt6) and `windows-toasts`. No Electron, no cloud, no ML models. Typical memory use is around 60 MB while monitoring.
 - **Explainable `"Why?"` verdicts**: Every sample explains *why* you are on-task or off-task (matched goal keyword, app alias, built-in distraction, or custom rule) instead of showing an opaque score.
 
 > **Requirements:** On Linux, an active **X11** session (`DISPLAY=:0.0`); Wayland-native windows are not supported, and startup exits with an Xorg guidance message (see [`docs/wayland.md`](docs/wayland.md)). On Windows, **Windows 10/11** (x64).

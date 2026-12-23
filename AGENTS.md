@@ -8,6 +8,7 @@ Offline, privacy-first task-drift monitor for Linux/X11 and Windows 10/11.
 - **Runtime (Windows)**: Python 3.12+ with `PySide6` (Qt6 GUI) and `windows-toasts` (toast notifications), installed via `pip install ".[win]"`. Selected automatically when `sys.platform == "win32"`.
 - **Display**: Linux requires an X11 session (`DISPLAY=:0.0`); Wayland is unsupported. `focus_guard/wayland.py` detects Wayland at startup (`XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY` unless `XDG_SESSION_TYPE=x11`); `focus-guard start` and `focus-guard-gui` exit 1 with a plain-language Xorg guidance message. Windows 10/11 (x64) is supported via the Win32 backend.
 - **Offline only**: zero network imports (`socket`, `urllib`, `http`, `requests`) anywhere in `focus_guard/`.
+- **Resource footprint**: typical memory use is ~60 MB while monitoring (keep new dependencies and per-sample allocations light; avoid adding heavy UI or model runtimes to the core).
 - **Subprocesses**: strictly list-form (`shell=False`), no `str.format()` interpolation.
 - **No privileged ops**: no `/dev/input` reads, no `sudo` / root operations.
 - **State dir**: `~/.local/state/focus-guard/` on Linux, `%LOCALAPPDATA%\focus-guard\` on Windows (`state.json`, `settings.json`, `log.jsonl` with 1 MiB rotation to `.1` and gzipped `.N.gz` archives pruned at 7 days / 20 MB total, `rules.json`, `focus-guard.lock`).
