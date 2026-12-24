@@ -266,7 +266,7 @@ Status values: `accepted`, `superseded`, `deferred`, `rejected`.
 
 ## D-2026-12-24-dashboard-help-tutorial — Dashboard version, Help/Tutorial/FAQ, feedback severity, and in-app changelog
 
-- **Status:** accepted (implementation in progress on `main`, unreleased)
+- **Status:** accepted (released in `v0.5.0`, 2026-12-24)
 - **Context:** The GUI never displayed `__version__`, so users could not tell an
   old install (0.1.0) from current builds. Labels drifted (`Nudge delay` vs
   alert delay, `Daily summary` vs Focus summary, `Clear history`), feedback had
@@ -296,5 +296,5 @@ Status values: `accepted`, `superseded`, `deferred`, `rejected`.
   only README links (rejected: offline users may never see GitHub).
 - **Consequences:** Both GUIs mirror dialogs; no network imports; tests cover
   version, About, Help, tutorial/FAQ/changelog, shortcuts, feedback severity,
-  summary dialog, first-run tour, settings persistence. `CHANGELOG.md` updated
-  under `[Unreleased]`; `docs/decisions.md` is this log.
+  summary dialog, first-run tour, settings persistence. Released as `v0.5.0`
+  (`CHANGELOG.md` section `[0.5.0]`); `docs/decisions.md` is this log.

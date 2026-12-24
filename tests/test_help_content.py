@@ -87,8 +87,8 @@ class TestDiagnostics(unittest.TestCase):
 class TestInAppChangelog(unittest.TestCase):
     def test_entries_cover_versions_and_are_reverse_chronological(self):
         versions = [entry.version for entry in changelog.CHANGELOG_ENTRIES]
-        self.assertEqual(versions[0], "Unreleased")
-        released = [v for v in versions if v != "Unreleased"]
+        self.assertEqual(versions[0], "0.5.0")
+        released = versions
         self.assertIn("0.4.1", versions)
         self.assertIn("0.4.0", versions)
         self.assertIn("0.3.1", versions)

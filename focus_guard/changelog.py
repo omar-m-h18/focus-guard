@@ -15,8 +15,8 @@ class ReleaseNotes:
 
 CHANGELOG_ENTRIES = (
     ReleaseNotes(
-        "Unreleased",
-        "in development",
+        "0.5.0",
+        "2026-12-24",
         (
             "Version is now shown in the window title and as a selectable v chip in the hero card, plus About Focus Guard with data folder and Copy diagnostics.",
             "Added Help menu with Tutorial (6 short pages), FAQ, Keyboard shortcuts, Changelog (offline in-app release history), Documentation, and About.",

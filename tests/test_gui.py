@@ -1034,7 +1034,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         win.set_icon_name.assert_called_once_with("preferences-system-time")
         win.set_default_size.assert_called_once_with(620, -1)
         win.resize.assert_not_called()
-        win.set_title.assert_called_with("focus-guard 0.4.1 — Ready")
+        win.set_title.assert_called_with("focus-guard 0.5.0 — Ready")
         win.show_all.assert_called_once_with()
         self.assertEqual(app.task_entry.grab_focus_calls, 1)
         self.assertEqual(app.detector.grace_sec, 5.0)
@@ -1873,7 +1873,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.why_label.label, "Why: No active window detected")
         self.assertEqual(self.app.window_label.label, "Window: (none)")
         self.app.win.set_title.assert_called_with(
-            "focus-guard 0.4.1 — No active window"
+            "focus-guard 0.5.0 — No active window"
         )
         self.assertFalse(self.app.alert_banner.visible)
         self.assertEqual(self.app.alert_banner.label, "")
@@ -1902,7 +1902,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             self.app.why_label.label, "Why: No user input for over 30s"
         )
-        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Idle")
+        self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Idle")
         self.assertFalse(self.app.alert_banner.visible)
         self.assertEqual(self.app.alert_banner.label, "")
         self.assertFalse(self.app.grace_bar.visible)
@@ -1955,7 +1955,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             self.app.window_label.label, "Window: Cat Videos (firefox)"
         )
-        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Distracted")
+        self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Distracted")
         self.assertIn("state: strayed", out.getvalue())
 
         # Activity log contains plain-English entries for transitions only
@@ -2287,7 +2287,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         on_toggle(self.app.pause_btn)
         self.assertTrue(self.app._paused)
         self.assertEqual(self.app.pause_btn.label, "_Resume monitoring")
-        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Paused")
+        self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Paused")
         self.assertEqual(self.app.hero_state.label, "PAUSED")
         self.assertEqual(self.app.why_label.label, "Why: Monitoring paused by user")
         self.assertFalse(self.app.alert_banner.visible)
@@ -2319,7 +2319,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(self.app._paused)
         self.assertEqual(self.app.pause_btn.label, "_Pause monitoring")
         self.assertEqual(self.app._generation, orig_gen + 1)
-        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — On task")
+        self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — On task")
         self.assertEqual(self.app.hero_state.label, "ON TASK")
         self.assertEqual(self.app.why_label.label, "Why: Monitoring resumed")
 
@@ -2707,7 +2707,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         own_sample = {
             "win_id": "0x99",
             "pid": os.getpid(),
-            "title": "focus-guard 0.4.1 — Strayed",
+            "title": "focus-guard 0.5.0 — Strayed",
             "cls": "python3",
             "proc": "python3",
             "cwd": "/tmp",
@@ -2878,7 +2878,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.grace_bar.visible)
         self.assertAlmostEqual(self.app.grace_bar.fraction, 0.5)
         self.assertEqual(self.app.grace_bar.text, "Grace countdown: 4s / 8s")
-        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Off task (4s)")
+        self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Off task (4s)")
         self.assertFalse(self.app.alert_banner.visible)
 
     def test_transition_only_activity_logging(self):
@@ -3044,7 +3044,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
                 self.app.why_label.label,
                 "Why: On a 5-minute break — monitoring auto-resumes when timer ends",
             )
-            self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Snoozed")
+            self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Snoozed")
             self.assertFalse(self.app.alert_banner.visible)
             self.assertFalse(self.app.grace_bar.visible)
 
@@ -3099,7 +3099,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
                 self.app.feedback.label,
                 "Break started (5m) — monitoring will auto-resume",
             )
-            self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Snoozed")
+            self.app.win.set_title.assert_called_with("focus-guard 0.5.0 — Snoozed")
 
             # End break manually
             clicked_cbs[0](self.app.snooze_btn)
@@ -5192,8 +5192,8 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
         return cbs[0](button)
 
     def test_version_title_chip_and_initial_hint_tour_controls(self):
-        self.assertEqual(self.app.win.set_title.call_args[0][0], "focus-guard 0.4.1 — Ready")
-        self.assertEqual(self.app.version_label.label, "v0.4.1")
+        self.assertEqual(self.app.win.set_title.call_args[0][0], "focus-guard 0.5.0 — Ready")
+        self.assertEqual(self.app.version_label.label, "v0.5.0")
         self.assertTrue(self.app.version_label.selectable)
         self.assertEqual(self.app.version_label.get_accessible().name, "Focus Guard version")
         self.assertEqual(self.app.hint_tour_btn.label, "_Take the tour")
@@ -5225,13 +5225,13 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
         dlg, _ = self._new_dialog(self.app._on_show_changelog)
         self.assertEqual(dlg.title, "Changelog")
         texts = [lbl.label for lbl in self.mocks["labels"]]
-        self.assertTrue(any("Version 0.4.1" in t for t in texts))
+        self.assertTrue(any("Version 0.5.0" in t for t in texts))
         self.assertTrue(any("stable download" in t.lower() for t in texts))
 
         dlg, buttons = self._new_dialog(self.app._on_about)
         self.assertEqual(dlg.title, "About Focus Guard")
         about_texts = [lbl.label for lbl in self.mocks["labels"]]
-        self.assertIn("Version 0.4.1", about_texts)
+        self.assertIn("Version 0.5.0", about_texts)
         self.assertIn("Offline · no telemetry", about_texts)
         self.assertIn("MIT License", about_texts)
         self.assertTrue(
@@ -5242,7 +5242,7 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
             self._click(copy_btn)
         copy_m.assert_called_once()
         text = copy_m.call_args[0][0]
-        self.assertIn("Focus Guard 0.4.1", text)
+        self.assertIn("Focus Guard 0.5.0", text)
         self.assertNotIn("python terminal", text)
         self.assertIn("Copied diagnostics", self.app.feedback.label)
 

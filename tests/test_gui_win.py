@@ -116,7 +116,7 @@ class TestWinApp(unittest.TestCase):
     def test_creation_and_main_validation(self):
         app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
         self.assertEqual(app.task_keywords, "python coding")
-        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Ready")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.5.0 — Ready")
         self.assertEqual(app.hero_state.text(), "READY")
         self.assertEqual(app.apply_btn.text(), "Set &Goal")
         self.assertEqual(app.pause_btn.text(), "&Pause monitoring")
@@ -586,7 +586,7 @@ class TestWinApp(unittest.TestCase):
         self.assertTrue(app._paused)
         self.assertEqual(app.pause_btn.text(), "&Resume monitoring")
         self.assertEqual(app.hero_state.text(), "PAUSED")
-        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Paused")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.5.0 — Paused")
 
         app.pause_btn.setChecked(False)
         self.assertFalse(app._paused)
@@ -600,7 +600,7 @@ class TestWinApp(unittest.TestCase):
         self.assertGreater(app.monitor.snooze_remaining(), 0.0)
         self.assertEqual(app.snooze_btn.text(), "End &Break")
         self.assertTrue(app.hero_state.text().startswith("SNOOZED"))
-        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Snoozed")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.5.0 — Snoozed")
 
         # Pause during snooze, then unpause -> stays snoozed
         app.pause_btn.setChecked(True)
@@ -1673,7 +1673,7 @@ class TestWinApp(unittest.TestCase):
         settings_path = os.path.join(tempfile.mkdtemp(), "settings.json")
         self.addCleanup(lambda: os.path.isdir(os.path.dirname(settings_path)) and __import__("shutil").rmtree(os.path.dirname(settings_path), ignore_errors=True))
         app, _ = self._make_app(settings_path=settings_path)
-        self.assertEqual(app.version_label.text(), "v0.4.1")
+        self.assertEqual(app.version_label.text(), "v0.5.0")
         self.assertTrue(
             app.version_label.textInteractionFlags()
             & QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
@@ -1729,10 +1729,10 @@ class TestWinApp(unittest.TestCase):
             app._on_about()
         self.assertEqual(captured["title"], "About Focus Guard")
         joined = "\n".join(captured["labels"])
-        self.assertIn("Version 0.4.1", joined)
+        self.assertIn("Version 0.5.0", joined)
         self.assertIn("Offline · no telemetry", joined)
         self.assertIn("MIT License", joined)
-        self.assertIn("Focus Guard 0.4.1", captured["copy"])
+        self.assertIn("Focus Guard 0.5.0", captured["copy"])
         self.assertNotIn("python terminal", captured["copy"])
         self.assertIn("Copied diagnostics", captured["feedback"])
         self.assertTrue(captured["folder_url"].startswith("file:"))
@@ -1743,7 +1743,7 @@ class TestWinApp(unittest.TestCase):
             (
                 "Changelog",
                 app._on_show_changelog,
-                ("Version 0.4.1", "Version 0.4.0", "Version 0.1.0"),
+                ("Version 0.5.0", "Version 0.4.1", "Version 0.1.0"),
             ),
             (
                 "FAQ — Focus Guard",
