@@ -20,6 +20,7 @@ class Monitor:
         rules_path=None,
         state_file=None,
         log_file=None,
+        instance_kind=None,
     ):
         task = self._build_task(task_keywords)
         self.task_keywords = task_keywords
@@ -31,6 +32,9 @@ class Monitor:
         self.prev_state = "on_task"
         self._state_file = state_file
         self._log_file = log_file
+        self._instance_kind = instance_kind
+        if instance_kind:
+            state.set_instance_kind(instance_kind, state_file=self._state_file)
         self._own_pid = os.getpid()
         self._snooze_until = None
         self._snooze_resumed_pending = False
@@ -270,3 +274,5 @@ class Monitor:
             state.mark_stopped(state_file=self._state_file)
         except OSError as exc:
             self.last_persist_error = exc
+        if self._instance_kind:
+            state.clear_instance_kind(state_file=self._state_file)

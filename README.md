@@ -51,7 +51,7 @@ Focus Guard runs natively on **Windows 10/11** (Qt6) and **Linux/X11** (GTK3).
 
 ## Privacy
 
-No account, no telemetry, no network code. Window titles, app names, rules, and logs stay in `~/.local/state/focus-guard/` on Linux or `%LOCALAPPDATA%\focus-guard\` on Windows. The Updates button only opens your browser.
+No account, no telemetry, no network code. Window titles, app names, rules, and logs stay in `~/.local/state/focus-guard/` on Linux or `%LOCALAPPDATA%\focus-guard\` on Windows. On Linux the state directory is kept owner-only (`0700`) and `log.jsonl` is written with `0600` permissions. The Updates button only opens your browser.
 
 ---
 
@@ -113,6 +113,8 @@ cd focus-guard/packaging/arch
 FOCUS_GUARD_LOCAL=1 makepkg -si
 ```
 
+> Release tags keep their original tree; the Arch source checksum in `packaging/arch/PKGBUILD` is refreshed on `main` right after each tag is published. Build from the `main` clone shown above (or a local checkout with `FOCUS_GUARD_LOCAL=1`); if you copy `PKGBUILD` from an older release tag and run it in remote mode, re-copy it from `main` first.
+
 ### Other Linux distros (`install.sh`)
 
 For users comfortable with a terminal. Installs to `~/.local/bin` and `~/.local/share/applications` (no `sudo` required), checks for required system tools, and prints the dependency install command if anything is missing:
@@ -134,8 +136,9 @@ To remove later, run `./uninstall.sh` (also removes the autostart entry; preserv
 Your rules and logs are stored separately from the app, so they are kept when you update.
 
 - **Windows (installed):** Click **Updates** in Focus Guard — it opens the latest [FocusGuard-Setup.exe](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-Setup.exe) download in your browser. Run the downloaded installer to update in place; no need to uninstall the old version first. Focus Guard closes during the upgrade and reopens when it finishes.
-- **Windows (portable):** Download the newer [`FocusGuard-portable-win64.zip`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-portable-win64.zip), extract it over (or instead of) the old folder, and launch `focus-guard-gui.exe`. Your rules and logs stay in `%LOCALAPPDATA%\focus-guard\`.
+- **Windows (portable):** Click **Updates** in Focus Guard (portable builds download [`FocusGuard-portable-win64.zip`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-portable-win64.zip)), extract it over (or instead of) the old folder, and launch `focus-guard-gui.exe`. Your rules and logs stay in `%LOCALAPPDATA%\focus-guard\`.
 - **Debian / Ubuntu / Mint:** Click **Updates** in Focus Guard to download the latest `focus-guard_amd64.deb` in your browser (or download it directly), then in your Downloads folder run `sudo apt install ./focus-guard_amd64.deb`. `apt` upgrades in place; reopen Focus Guard afterwards.
+- **Other Linux distros:** **Updates** opens the [latest Releases page](https://github.com/omar-m-h18/focus-guard/releases/latest) so you can choose the right file; then use `install.sh` or your package workflow from the update section above.
 - **Arch / `install.sh`:** Pull the latest repository changes, then rebuild with `FOCUS_GUARD_LOCAL=1 makepkg -si` (Arch) or re-run `./install.sh` (other distros). Reopen Focus Guard afterwards.
 
 ---
@@ -183,7 +186,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Flexible breaks (`2m` / `5m` / `15m`)**: Pause drift detection for a timed break with automatic resume and a gentle end-of-break notification.
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
 - **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions from the full retained rolling history (sparse state-change + 15 s heartbeat entries, compressed 1 MiB segments pruned at 7 days / 20 MB).
-- **Updates button**: Opens your browser to the latest installer download for your platform (`FocusGuard-Setup.exe` on Windows, `focus-guard_amd64.deb` on Linux), falling back to the GitHub Releases page if the direct link cannot be opened.
+- **Updates button**: Opens your browser to the right download for your platform — `FocusGuard-Setup.exe` for installed Windows builds, `FocusGuard-portable-win64.zip` for portable Windows builds, `focus-guard_amd64.deb` on Debian/Ubuntu/Mint-family Linux (`/etc/os-release` `ID`/`ID_LIKE`), and the GitHub Releases page on other Linux distributions — falling back to the GitHub Releases page if the direct link cannot be opened.
 - **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. The card does not grab focus when it appears, but can be clicked or focused deliberately with `Ctrl+Shift+N`; its buttons are keyboard-operable (Enter/Space) with accessible names/descriptions. If a keyword block is driving the drift, **Trust this app** is disabled with a tooltip/accessible explanation because keyword rules outrank app trust. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
 - **Actionable notifications & tray**: The OS notification is a fallback when the nudge card is disabled or unavailable. Linux `Notify 0.7` and Windows (`windows-toasts`) alerts use clear drift copy, **Trust this app** / **Snooze** actions reflecting your selected break duration, and critical urgency escalation on Windows. The alert sound is on by default in the desktop GUI (`--no-sound` mutes it). The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
 

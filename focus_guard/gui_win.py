@@ -36,11 +36,62 @@ from .session import (
     RELEASES_URL,
     SNOOZE_CHOICES,
     WINDOWS_INSTALLER_URL,
+    WINDOWS_PORTABLE_URL,
     SNOOZE_SEC,
     format_session_text,
     normalize_grace_sec,
     truncate_app_name,
 )
+
+_WINDOWS_UNINSTALL_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    r"\{8F4C7B6E-3D1A-4E9C-9B2A-1A2B3C4D5E6F}_is1"
+)
+
+
+def _windows_install_locations():
+    """Return known Windows install directories (default + Inno registry)."""
+    locations = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        locations.append(os.path.join(local, "Programs", "Focus Guard"))
+    if sys.platform == "win32":
+        try:
+            import winreg
+        except ImportError:
+            winreg = None
+        if winreg is not None:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, _WINDOWS_UNINSTALL_KEY
+                ) as key:
+                    loc, _kind = winreg.QueryValueEx(key, "InstallLocation")
+                if isinstance(loc, str) and loc.strip():
+                    locations.append(loc)
+            except OSError:
+                pass
+    return locations
+
+
+def is_portable_windows_build(
+    executable=None, frozen=None, install_locations=None
+):
+    """Return True for a frozen Focus Guard running outside an install dir."""
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if not frozen:
+        return False
+    if install_locations is None:
+        install_locations = _windows_install_locations()
+    exe = executable or sys.executable
+    exe_dir = os.path.abspath(os.path.dirname(os.path.abspath(exe)))
+    if not install_locations:
+        return True
+    norm = lambda p: os.path.normcase(os.path.normpath(os.path.abspath(p)))
+    return not any(
+        norm(exe_dir) == norm(loc) for loc in install_locations if loc
+    )
+
 
 PERSIST_WARNING_SEC = 60.0
 SETTINGS_SAVE_WARNING = (
@@ -205,6 +256,7 @@ class WinApp:
             rules_path=rules_path,
             state_file=state_file,
             log_file=log_file,
+            instance_kind="gui",
         )
         self.sound = bool(sound)
         self.notify_enabled = bool(notify_enabled)
@@ -777,7 +829,7 @@ class WinApp:
         self._sample_timer.start()
 
         self._activation_timer = QtCore.QTimer(self.win)
-        self._activation_timer.setInterval(400)
+        self._activation_timer.setInterval(1000)
         self._activation_timer.timeout.connect(self._poll_show_request)
         self._activation_timer.start()
 
@@ -1567,13 +1619,20 @@ class WinApp:
 
     # -- Dialogs ------------------------------------------------------
     def _on_open_updates(self, *_args):
-        opened = QtGui.QDesktopServices.openUrl(
-            QtCore.QUrl(WINDOWS_INSTALLER_URL)
-        )
-        if opened:
-            self.feedback.setText(
+        if is_portable_windows_build():
+            primary_url = WINDOWS_PORTABLE_URL
+            primary_text = (
+                "Downloading the latest portable ZIP in your browser — extract "
+                "it over your Focus Guard folder to update"
+            )
+        else:
+            primary_url = WINDOWS_INSTALLER_URL
+            primary_text = (
                 "Downloading the latest installer in your browser — run it to update"
             )
+        opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl(primary_url))
+        if opened:
+            self.feedback.setText(primary_text)
             return True
         fallback = QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL))
         if fallback:
@@ -2283,6 +2342,13 @@ def main(argv=None):
     started_at = time.time()
     lock_fd = state.acquire_lock()
     if lock_fd is None:
+        if state.get_instance_kind() == "cli":
+            print(
+                "focus-guard-gui: a CLI monitor (focus-guard start) is already "
+                "running — stop it to open the GUI",
+                file=sys.stderr,
+            )
+            return 1
         try:
             state.request_show()
         except OSError:

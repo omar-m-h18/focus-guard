@@ -13,6 +13,10 @@ LINUX_DEB_URL = (
     "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
     "focus-guard_amd64.deb"
 )
+WINDOWS_PORTABLE_URL = (
+    "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
+    "FocusGuard-portable-win64.zip"
+)
 GRACE_CHOICES = (15, 30, 45, 60)
 SNOOZE_CHOICES = (120, 300, 900)
 SNOOZE_SEC = 300
@@ -30,6 +34,34 @@ FIRST_RUN_HINT_LINES = (
     "When it says you drifted, the 'Why?' line explains exactly what matched.",
 )
 FIRST_RUN_HINT_DISMISS = "Got it"
+
+
+def is_debian_family(os_release_path="/etc/os-release"):
+    """Return True when *os_release_path* identifies a Debian-family distro.
+
+    Reads ``ID`` and ``ID_LIKE`` (newline-separated ``KEY=VALUE`` lines, quotes
+    stripped) and matches ``debian`` or ``ubuntu``. Missing/unreadable files
+    return False so callers fall back to the general Releases page.
+    """
+    try:
+        with open(os_release_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    values = {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw = line.split("=", 1)
+        values[key.strip().upper()] = raw.strip().strip("\"'").strip().lower()
+    tokens = set()
+    id_value = values.get("ID", "")
+    if id_value:
+        tokens.add(id_value)
+    for token in values.get("ID_LIKE", "").split():
+        tokens.add(token)
+    return bool(tokens & {"debian", "ubuntu"})
 
 
 def normalize_grace_sec(value, default=DEFAULT_GRACE_SEC):

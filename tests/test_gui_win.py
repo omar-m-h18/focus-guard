@@ -258,6 +258,7 @@ class TestWinApp(unittest.TestCase):
                 gui_win.settings_store, "load_settings", return_value=loaded
             ),
             mock.patch.object(gui_win.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui_win.state, "get_instance_kind", return_value="gui"),
             mock.patch.object(gui_win.state, "request_show") as request_mock,
             mock.patch.object(gui_win, "WinApp") as app_cls,
             contextlib.redirect_stderr(err),
@@ -274,6 +275,7 @@ class TestWinApp(unittest.TestCase):
                 gui_win.settings_store, "load_settings", return_value=loaded
             ),
             mock.patch.object(gui_win.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui_win.state, "get_instance_kind", return_value=""),
             mock.patch.object(
                 gui_win.state, "request_show", side_effect=OSError("read-only")
             ),
@@ -284,6 +286,24 @@ class TestWinApp(unittest.TestCase):
         self.assertEqual(rc, 1)
         app_cls.assert_not_called()
         self.assertIn("another instance is already running", err2.getvalue())
+
+        # Lock held by the CLI: report clearly and do not write a show request.
+        err3 = io.StringIO()
+        with (
+            mock.patch.object(
+                gui_win.settings_store, "load_settings", return_value=loaded
+            ),
+            mock.patch.object(gui_win.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui_win.state, "get_instance_kind", return_value="cli"),
+            mock.patch.object(gui_win.state, "request_show") as request_mock,
+            mock.patch.object(gui_win, "WinApp") as app_cls,
+            contextlib.redirect_stderr(err3),
+        ):
+            rc = gui_win.main(["--task", "python"])
+        self.assertEqual(rc, 1)
+        request_mock.assert_not_called()
+        app_cls.assert_not_called()
+        self.assertIn("CLI monitor (focus-guard start)", err3.getvalue())
 
     def test_settings_persistence_restores_and_saves(self):
         tmp = tempfile.TemporaryDirectory()
@@ -427,9 +447,12 @@ class TestWinApp(unittest.TestCase):
     def test_updates_button_opens_installer_download_and_falls_back(self):
         app, _ = self._make_app()
         self.assertIn("latest Windows installer", app.updates_btn.toolTip())
-        with mock.patch.object(
-            gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
-        ) as open_url:
+        with (
+            mock.patch.object(gui_win, "is_portable_windows_build", return_value=False),
+            mock.patch.object(
+                gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
+            ) as open_url,
+        ):
             app.updates_btn.click()
         open_url.assert_called_once()
         self.assertEqual(
@@ -438,11 +461,14 @@ class TestWinApp(unittest.TestCase):
         self.assertIn("latest installer", app.feedback.text())
 
         # Primary download link fails -> fall back to the Releases page.
-        with mock.patch.object(
-            gui_win.QtGui.QDesktopServices,
-            "openUrl",
-            side_effect=[False, True],
-        ) as open_url:
+        with (
+            mock.patch.object(gui_win, "is_portable_windows_build", return_value=False),
+            mock.patch.object(
+                gui_win.QtGui.QDesktopServices,
+                "openUrl",
+                side_effect=[False, True],
+            ) as open_url,
+        ):
             app.updates_btn.click()
         self.assertEqual(
             [call.args[0].toString() for call in open_url.call_args_list],
@@ -450,11 +476,64 @@ class TestWinApp(unittest.TestCase):
         )
         self.assertIn("Releases page", app.feedback.text())
 
-        with mock.patch.object(
-            gui_win.QtGui.QDesktopServices, "openUrl", return_value=False
+        with (
+            mock.patch.object(gui_win, "is_portable_windows_build", return_value=False),
+            mock.patch.object(
+                gui_win.QtGui.QDesktopServices, "openUrl", return_value=False
+            ),
         ):
             app.updates_btn.click()
         self.assertIn("Could not open browser", app.feedback.text())
+
+    def test_updates_button_portable_build_downloads_zip(self):
+        app, _ = self._make_app()
+        with (
+            mock.patch.object(gui_win, "is_portable_windows_build", return_value=True),
+            mock.patch.object(
+                gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
+            ) as open_url,
+        ):
+            self.assertTrue(app._on_open_updates())
+        open_url.assert_called_once()
+        self.assertEqual(
+            open_url.call_args.args[0].toString(), session.WINDOWS_PORTABLE_URL
+        )
+        self.assertIn("portable ZIP", app.feedback.text())
+
+    def test_portable_build_detection_helper(self):
+        install_dir = os.path.join(tempfile.gettempdir(), "installed-fg")
+        installed_exe = os.path.join(install_dir, "focus-guard-gui.exe")
+        portable_exe = os.path.join(
+            tempfile.gettempdir(), "portable-fg", "focus-guard-gui.exe"
+        )
+        self.assertFalse(
+            gui_win.is_portable_windows_build(
+                executable=installed_exe,
+                frozen=True,
+                install_locations=[install_dir],
+            )
+        )
+        self.assertTrue(
+            gui_win.is_portable_windows_build(
+                executable=portable_exe,
+                frozen=True,
+                install_locations=[install_dir],
+            )
+        )
+        self.assertFalse(
+            gui_win.is_portable_windows_build(
+                executable=portable_exe,
+                frozen=False,
+                install_locations=[install_dir],
+            )
+        )
+        self.assertTrue(
+            gui_win.is_portable_windows_build(
+                executable=portable_exe,
+                frozen=True,
+                install_locations=[],
+            )
+        )
 
     def test_session_end_exits_cleanly_instead_of_hiding_to_tray(self):
         app, _ = self._make_app(tray_available=True)

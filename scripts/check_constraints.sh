@@ -5,14 +5,48 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "Checking constraint compliance for focus-guard..."
 
-# 1. Offline guarantee: no network imports (socket/urllib/http/requests)
-echo "1. Checking for forbidden network imports (import statements only)..."
-if grep -rE --include="*.py" "^import.*socket|^import.*urllib|^import.*http|^import.*requests" "$REPO_ROOT/focus_guard" | grep -v "__pycache__" > /dev/null; then
-    echo "❌ FOUND forbidden network imports!"
-    grep -rE --include="*.py" "^import.*socket|^import.*urllib|^import.*http|^import.*requests" "$REPO_ROOT/focus_guard"
-    exit 1
-else
+PYTHON_BIN="python3"
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+fi
+
+# 1. Offline guarantee: no network imports (AST scan catches from-imports/aliases)
+echo "1. Checking for forbidden network imports (AST import scan)..."
+if "$PYTHON_BIN" - "$REPO_ROOT/focus_guard" <<'PY'
+import ast
+import pathlib
+import sys
+
+BANNED = {"socket", "urllib", "http", "requests"}
+root = pathlib.Path(sys.argv[1])
+hits = []
+for path in sorted(root.rglob("*.py")):
+    if "__pycache__" in path.parts:
+        continue
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError as exc:
+        print(f"{path}:{exc.lineno}: cannot parse: {exc.msg}")
+        hits.append(str(path))
+        continue
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names = [node.module.split(".")[0]]
+        for name in names:
+            if name in BANNED:
+                hits.append(f"{path}:{getattr(node, 'lineno', '?')}: {name}")
+if hits:
+    print("\n".join(hits))
+    sys.exit(1)
+PY
+then
     echo "✅ No forbidden network imports found"
+else
+    echo "❌ FOUND forbidden network imports (socket/urllib/http/requests)!"
+    exit 1
 fi
 
 # 2. No root/privileged ops; no /dev/input reads

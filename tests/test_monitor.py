@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from focus_guard import state
 from focus_guard.monitor import IDLE_THRESHOLD_MS, Monitor
 from focus_guard.state import read_state
 
@@ -530,6 +531,19 @@ class TestMonitor(unittest.TestCase):
         ):
             mon.mark_stopped()
         self.assertIsInstance(mon.last_persist_error, OSError)
+
+    def test_instance_kind_marker_written_and_cleared(self):
+        mon = Monitor(
+            "coding python",
+            grace_sec=10.0,
+            rules_path=self.rules_path,
+            state_file=self.state_file,
+            log_file=self.log_file,
+            instance_kind="cli",
+        )
+        self.assertEqual(state.get_instance_kind(self.state_file), "cli")
+        mon.mark_stopped()
+        self.assertEqual(state.get_instance_kind(self.state_file), "")
 
     def test_reset_detector_preserves_recover_samples_and_repeat_sec(self):
         mon = self._make_monitor(task="coding python", grace_sec=12.0)

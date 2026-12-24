@@ -3,6 +3,7 @@
 import gzip
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -324,6 +325,41 @@ class TestStatePersistence(unittest.TestCase):
             self.assertTrue(os.path.exists(request))
             self.assertTrue(state.consume_show_request())
             self.assertFalse(os.path.exists(request))
+
+    def test_instance_kind_roundtrip_and_clear(self):
+        state_file = os.path.join(self.tmp.name, "state.json")
+        kind_file = os.path.join(self.tmp.name, "instance.kind")
+        self.assertEqual(state.get_instance_kind(state_file), "")
+
+        state.set_instance_kind("cli", state_file=state_file)
+        self.assertTrue(os.path.exists(kind_file))
+        self.assertEqual(state.get_instance_kind(state_file), "cli")
+        with open(kind_file, "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"kind": "cli"})
+
+        state.clear_instance_kind(state_file=state_file)
+        self.assertFalse(os.path.exists(kind_file))
+        self.assertEqual(state.get_instance_kind(state_file), "")
+        # Idempotent clear + corrupt file is treated as unknown.
+        state.clear_instance_kind(state_file=state_file)
+        with open(kind_file, "w", encoding="utf-8") as f:
+            f.write("not json")
+        self.assertEqual(state.get_instance_kind(state_file), "")
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX-only")
+    def test_private_state_dir_and_log_permissions(self):
+        private_dir = os.path.join(self.tmp.name, "private-state")
+        state.ensure_dirs(private_dir)
+        self.assertEqual(stat.S_IMODE(os.stat(private_dir).st_mode), 0o700)
+
+        log_path = os.path.join(private_dir, "log.jsonl")
+        state.append_log(_sample(), _info(), log_file=log_path)
+        self.assertEqual(stat.S_IMODE(os.stat(log_path).st_mode), 0o600)
+
+        # An existing looser log file is tightened on the next append.
+        os.chmod(log_path, 0o644)
+        state.append_log(_sample(), _info(), log_file=log_path)
+        self.assertEqual(stat.S_IMODE(os.stat(log_path).st_mode), 0o600)
 
     def test_acquire_and_release_lock_contention(self):
         lock1 = state.acquire_lock(self.lock_file)

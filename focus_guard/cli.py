@@ -98,6 +98,7 @@ def cmd_start(args):
             grace_sec=args.grace,
             state_file=_STATE_FILE,
             log_file=_LOG_FILE,
+            instance_kind="cli",
         )
         prev_sigint = signal.signal(signal.SIGINT, _stop)
         prev_sigterm = signal.signal(signal.SIGTERM, _stop)

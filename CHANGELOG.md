@@ -2,6 +2,20 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [0.4.1] - 2026-12-24
+
+### Fixed
+- **GTK first-run tips restored blank**: when the app started with tips dismissed, **Show first-run tips** called `Gtk.Widget.show()` on the card whose children had never been shown, leaving it empty. `_sync_hint_visibility()` now calls `show_all()` so the restored card renders its labels and **Got it** button (verified against GTK 3.24).
+- **Second GUI launch with a CLI monitor running** now reports `a CLI monitor (focus-guard start) is already running — stop it to open the GUI` and exits 1 instead of silently exiting 0 with no window. Running instances record `gui`/`cli` in `instance.kind` via `Monitor(instance_kind=...)`; GUI lock-held launches still request show and exit 0 when the holder is a GUI or unknown.
+- **Updates button targets match the platform/install type**: Debian/Ubuntu/Mint-family Linux opens `focus-guard_amd64.deb`; other Linux distributions open the GitHub Releases page instead of downloading a `.deb` they cannot install; portable Windows builds (frozen runtime outside known install folders) open `FocusGuard-portable-win64.zip` instead of the installer.
+
+### Changed
+- **State/log privacy hardening**: on POSIX the state directory is kept owner-only (`0700`) and `log.jsonl` is created/updated with `0600` permissions (`_ensure_private_dir`, `os.open(..., 0o600)` + `fchmod` best-effort).
+- **Offline constraint check hardened**: `scripts/check_constraints.sh` now uses an embedded Python AST scan (catching `from ... import`, aliases, and indented imports) instead of a line-anchored grep; interpreter falls back from `python3` to `python` for Git Bash.
+- **Release workflow least privilege**: top-level permissions are now `contents: read`; only the `publish` job overrides to `contents: write`.
+- **Show-request polling** reduced from 400 ms to 1000 ms on both GUIs to avoid unnecessary wakeups.
+- **Docs**: README/AGENTS note that release tags keep their original tree and the Arch `PKGBUILD` source checksum is refreshed on `main` after each tag (use the `main` clone with `FOCUS_GUARD_LOCAL=1`, or re-copy the PKGBUILD from `main`).
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

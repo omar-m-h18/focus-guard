@@ -56,6 +56,7 @@ from .session import (  # noqa: E402
     RELEASES_URL,
     SNOOZE_CHOICES,
     SNOOZE_SEC,
+    is_debian_family,
     normalize_grace_sec,
 )
 _HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed")
@@ -234,6 +235,7 @@ class App:
             rules_path=rules_path,
             state_file=state_file,
             log_file=log_file,
+            instance_kind="gui",
         )
         self.sound = bool(sound)
         self.notify_enabled = bool(notify_enabled)
@@ -759,7 +761,7 @@ class App:
             int(interval * 1000), self._sample_cb
         )
         self._activation_timeout_id = GLib.timeout_add(
-            400, self._poll_show_request
+            1000, self._poll_show_request
         )
 
         self._tray = (
@@ -1094,7 +1096,9 @@ class App:
         show = (not self._hint_dismissed) and (not self._compact)
         self.hint_card.set_no_show_all(not show)
         if show:
-            self.hint_card.show()
+            # show_all() is required: children skipped by an earlier show_all()
+            # while no_show_all was set never receive the visible flag.
+            self.hint_card.show_all()
         else:
             self.hint_card.hide()
 
@@ -1836,32 +1840,43 @@ class App:
 
     def _on_open_updates(self, *_args):
         current_time = getattr(Gdk, "CURRENT_TIME", 0)
-        try:
-            opened = Gtk.show_uri_on_window(
-                self.win, LINUX_DEB_URL, current_time
-            )
-        except Exception:
-            opened = False
-        if opened:
-            self.feedback.set_label(
-                "Downloading the latest .deb in your browser — install it with your package manager"
-            )
-            return True
-        try:
-            opened = Gtk.show_uri_on_window(
-                self.win, RELEASES_URL, current_time
-            )
-        except Exception:
-            opened = False
-        if opened:
-            self.feedback.set_label(
-                "Opened the GitHub Releases page to download the latest version"
+        if is_debian_family():
+            primary_url = LINUX_DEB_URL
+            primary_text = (
+                "Downloading the latest .deb in your browser — install it "
+                "with your package manager"
             )
         else:
-            self.feedback.set_label(
-                f"Could not open browser — visit {RELEASES_URL}"
+            primary_url = RELEASES_URL
+            primary_text = (
+                "Opened the GitHub Releases page — choose the download for "
+                "your Linux distribution"
             )
-        return opened
+        try:
+            opened = Gtk.show_uri_on_window(
+                self.win, primary_url, current_time
+            )
+        except Exception:
+            opened = False
+        if opened:
+            self.feedback.set_label(primary_text)
+            return True
+        if primary_url != RELEASES_URL:
+            try:
+                opened = Gtk.show_uri_on_window(
+                    self.win, RELEASES_URL, current_time
+                )
+            except Exception:
+                opened = False
+            if opened:
+                self.feedback.set_label(
+                    "Opened the GitHub Releases page to download the latest version"
+                )
+                return True
+        self.feedback.set_label(
+            f"Could not open browser — visit {RELEASES_URL}"
+        )
+        return False
 
     def _on_manage_rules(self, *_args):
         dialog = Gtk.Dialog(
@@ -2556,6 +2571,13 @@ def main(argv=None):
     started_at = time.time()
     lock_fd = state.acquire_lock()
     if lock_fd is None:
+        if state.get_instance_kind() == "cli":
+            print(
+                "focus-guard-gui: a CLI monitor (focus-guard start) is already "
+                "running — stop it to open the GUI",
+                file=sys.stderr,
+            )
+            return 1
         try:
             state.request_show()
         except OSError:

@@ -20,15 +20,26 @@ DEFAULT_STATE_FILE = os.path.join(DEFAULT_STATE_DIR, "state.json")
 DEFAULT_LOG_FILE = os.path.join(DEFAULT_STATE_DIR, "log.jsonl")
 DEFAULT_LOCK_FILE = os.path.join(DEFAULT_STATE_DIR, "focus-guard.lock")
 DEFAULT_SHOW_REQUEST_FILE = os.path.join(DEFAULT_STATE_DIR, "show.request")
+DEFAULT_INSTANCE_KIND_FILE = os.path.join(DEFAULT_STATE_DIR, "instance.kind")
 DEFAULT_MAX_LOG_BYTES = 1_048_576  # 1 MB active segment
 DEFAULT_LOG_HEARTBEAT_SEC = 15.0
 DEFAULT_LOG_RETENTION_DAYS = 7
 DEFAULT_LOG_MAX_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MB active + archives
 
 
+def _ensure_private_dir(path):
+    """Create *path* if needed and tighten it to owner-only on POSIX."""
+    os.makedirs(path, exist_ok=True)
+    if sys.platform != "win32":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
 def ensure_dirs(state_dir=None):
     """Create the state directory if it does not already exist."""
-    os.makedirs(state_dir or DEFAULT_STATE_DIR, exist_ok=True)
+    _ensure_private_dir(state_dir or DEFAULT_STATE_DIR)
 
 
 def quarantine_file(path):
@@ -69,7 +80,7 @@ def _replace_with_retry(src, dst, retries=5, delay=0.015):
 def _atomic_write_json(path, data):
     """Atomically write *data* as JSON to *path* using mkstemp + fsync + replace."""
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    _ensure_private_dir(parent)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".state.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -120,6 +131,45 @@ def request_show(path=None):
         path or DEFAULT_SHOW_REQUEST_FILE,
         {"pid": os.getpid(), "ts": time.time()},
     )
+
+
+def _instance_kind_path(state_file=None):
+    if state_file is None:
+        return DEFAULT_INSTANCE_KIND_FILE
+    return os.path.join(
+        os.path.dirname(os.path.abspath(state_file)), "instance.kind"
+    )
+
+
+def set_instance_kind(kind, state_file=None):
+    """Record the running instance kind (``gui`` or ``cli``) beside state."""
+    path = _instance_kind_path(state_file)
+    try:
+        _atomic_write_json(path, {"kind": str(kind)})
+    except OSError:
+        pass
+
+
+def get_instance_kind(state_file=None):
+    """Return the recorded instance kind, or ``""`` when unknown/missing."""
+    path = _instance_kind_path(state_file)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    kind = data.get("kind")
+    return kind.strip() if isinstance(kind, str) else ""
+
+
+def clear_instance_kind(state_file=None):
+    """Remove the instance-kind marker, ignoring missing files."""
+    try:
+        os.unlink(_instance_kind_path(state_file))
+    except OSError:
+        pass
 
 
 def consume_show_request(path=None, min_ts=None):
@@ -349,7 +399,7 @@ def append_log(
     """
     path = log_file or DEFAULT_LOG_FILE
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    _ensure_private_dir(parent)
     rotated = False
     if (
         max_bytes is not None
@@ -372,7 +422,21 @@ def append_log(
         rec["inactive"] = True
     if task is not None:
         rec["task"] = task
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec) + "\n")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if sys.platform != "win32":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            fd = None
+            f.write(json.dumps(rec) + "\n")
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     if rotated:
         _prune_log_segments(path, max_total_bytes, retention_days)

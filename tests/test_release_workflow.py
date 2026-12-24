@@ -45,6 +45,16 @@ class TestReleaseWorkflow(unittest.TestCase):
             self.workflow,
         )
 
+    def test_least_privilege_permissions(self):
+        before_jobs = self.workflow.split("jobs:", 1)[0]
+        self.assertIn("permissions:\n  contents: read", before_jobs)
+        self.assertNotIn("contents: write", before_jobs)
+
+        publish = self.workflow.split("\n  publish:\n", 1)[1]
+        publish_head = publish.split("    steps:", 1)[0]
+        self.assertIn("permissions:\n      contents: write", publish_head)
+        self.assertNotIn("contents: write", self.workflow.replace(publish, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

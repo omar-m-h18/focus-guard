@@ -59,6 +59,7 @@ class _FakeWidget:
         self.halign = None
         self.visible = True
         self.no_show_all = False
+        self.show_all_calls = 0
 
     def get_accessible(self):
         return self._accessible
@@ -82,6 +83,10 @@ class _FakeWidget:
         self.halign = halign
 
     def show(self):
+        self.visible = True
+
+    def show_all(self):
+        self.show_all_calls += 1
         self.visible = True
 
     def hide(self):
@@ -4155,6 +4160,9 @@ class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
         show_cb(app.show_hint_btn)
         self.assertTrue(app.hint_card.visible)
         self.assertFalse(app.hint_card.no_show_all)
+        # GTK show() does not show children skipped by an earlier show_all()
+        # under no_show_all=True; the card must be shown with show_all().
+        self.assertEqual(app.hint_card.show_all_calls, 1)
         self.assertFalse(
             gui.settings_store.load_settings(settings_path)[
                 "first_run_hint_dismissed"
@@ -4168,9 +4176,11 @@ class TestFirstRunHint(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(app.hint_card.visible)
         show_cb(app.show_hint_btn)
         self.assertFalse(app.hint_card.visible)
+        self.assertEqual(app.hint_card.show_all_calls, 1)
         app.compact_btn.set_active(False)
         app._on_compact_toggled(app.compact_btn)
         self.assertTrue(app.hint_card.visible)
+        self.assertEqual(app.hint_card.show_all_calls, 2)
 
     def test_compact_hides_hint_and_dismissal_wins_after_toggling(self):
         self.mocks = self._enter_gtk_patches(spawn_threads=False)
@@ -4301,6 +4311,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
                 gui.settings_store, "load_settings", return_value=loaded
             ),
             mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui.state, "get_instance_kind", return_value="gui"),
             mock.patch.object(gui.state, "request_show") as request_mock,
             mock.patch.object(gui, "App") as app_cls,
             contextlib.redirect_stderr(stderr),
@@ -4319,6 +4330,7 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
                 gui.settings_store, "load_settings", return_value=loaded
             ),
             mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui.state, "get_instance_kind", return_value=""),
             mock.patch.object(
                 gui.state, "request_show", side_effect=OSError("read-only")
             ),
@@ -4329,6 +4341,25 @@ class TestStateAndLockIntegration(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(rc, 1)
         app_cls.assert_not_called()
         self.assertIn("another instance is already running", stderr.getvalue())
+
+    def test_main_when_lock_held_by_cli_reports_error_without_request(self):
+        stderr = io.StringIO()
+        loaded = dict(gui.settings_store.DEFAULTS)
+        with (
+            mock.patch.object(
+                gui.settings_store, "load_settings", return_value=loaded
+            ),
+            mock.patch.object(gui.state, "acquire_lock", return_value=None),
+            mock.patch.object(gui.state, "get_instance_kind", return_value="cli"),
+            mock.patch.object(gui.state, "request_show") as request_mock,
+            mock.patch.object(gui, "App") as app_cls,
+            contextlib.redirect_stderr(stderr),
+        ):
+            rc = gui.main(["--task", "python coding"])
+        self.assertEqual(rc, 1)
+        request_mock.assert_not_called()
+        app_cls.assert_not_called()
+        self.assertIn("CLI monitor (focus-guard start)", stderr.getvalue())
 
 
 class TestBugFixes(_HeadlessGuiMixin, unittest.TestCase):
@@ -4472,9 +4503,12 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(len(clicked_cbs), 1)
         current_time = getattr(gui.Gdk, "CURRENT_TIME", 0)
 
-        with mock.patch.object(
-            gui.Gtk, "show_uri_on_window", return_value=True
-        ) as show_uri:
+        with (
+            mock.patch.object(gui, "is_debian_family", return_value=True),
+            mock.patch.object(
+                gui.Gtk, "show_uri_on_window", return_value=True
+            ) as show_uri,
+        ):
             clicked_cbs[0](updates_btn)
         show_uri.assert_called_once_with(
             self.app.win, gui.LINUX_DEB_URL, current_time
@@ -4482,11 +4516,14 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn("latest .deb", self.app.feedback.label)
 
         # Primary download link fails -> fall back to the Releases page.
-        with mock.patch.object(
-            gui.Gtk,
-            "show_uri_on_window",
-            side_effect=[False, True],
-        ) as show_uri:
+        with (
+            mock.patch.object(gui, "is_debian_family", return_value=True),
+            mock.patch.object(
+                gui.Gtk,
+                "show_uri_on_window",
+                side_effect=[False, True],
+            ) as show_uri,
+        ):
             clicked_cbs[0](updates_btn)
         self.assertEqual(
             [call.args[1] for call in show_uri.call_args_list],
@@ -4494,11 +4531,54 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         )
         self.assertIn("Releases page", self.app.feedback.label)
 
-        with mock.patch.object(
-            gui.Gtk, "show_uri_on_window", side_effect=RuntimeError("no handler")
+        with (
+            mock.patch.object(gui, "is_debian_family", return_value=True),
+            mock.patch.object(
+                gui.Gtk,
+                "show_uri_on_window",
+                side_effect=RuntimeError("no handler"),
+            ),
         ):
             clicked_cbs[0](updates_btn)
         self.assertIn("Could not open browser", self.app.feedback.label)
+
+    def test_updates_button_non_debian_opens_releases_page(self):
+        updates_btn = [b for b in self.mocks["buttons"] if b.label == "_Updates"][0]
+        clicked_cb = [cb for sig, cb in updates_btn.connected if sig == "clicked"][0]
+        current_time = getattr(gui.Gdk, "CURRENT_TIME", 0)
+        with (
+            mock.patch.object(gui, "is_debian_family", return_value=False),
+            mock.patch.object(
+                gui.Gtk, "show_uri_on_window", return_value=True
+            ) as show_uri,
+        ):
+            self.assertTrue(clicked_cb(updates_btn))
+        show_uri.assert_called_once_with(
+            self.app.win, gui.RELEASES_URL, current_time
+        )
+        self.assertIn("Releases page", self.app.feedback.label)
+        self.assertIn("Linux distribution", self.app.feedback.label)
+
+    def test_is_debian_family_detects_os_release(self):
+        cases = (
+            ("ID=ubuntu\nID_LIKE=debian\n", True),
+            ("ID=debian\nVERSION_CODENAME=bookworm\n", True),
+            ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', True),
+            ("ID=fedora\nID_LIKE=\"rhel fedora\"\n", False),
+            ("ID=arch\n", False),
+            ("", False),
+        )
+        for content, expected in cases:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "os-release")
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                self.assertIs(gui.is_debian_family(path), expected)
+        self.assertFalse(
+            gui.is_debian_family(
+                os.path.join(tempfile.gettempdir(), "does-not-exist-os-release")
+            )
+        )
 
     def test_dirty_goal_state_toggles_apply_button_class_and_feedback(self):
         self.assertFalse(self.app.apply_btn.sensitive)

@@ -5,7 +5,7 @@
 #   FOCUS_GUARD_LOCAL=1 makepkg -si
 
 pkgname=focus-guard
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Offline, privacy-first Linux/X11 task-drift monitor"
 arch=('any')
