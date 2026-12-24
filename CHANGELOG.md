@@ -2,7 +2,7 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-24
 
 ### Added
 - **Stable direct download links (U0)**: the release workflow now publishes stable `FocusGuard-Setup.exe` and `focus-guard_amd64.deb` copies alongside the versioned assets (both listed in `SHA256SUMS.txt`), so `releases/latest/download/<name>` always serves the newest release. README and the landing page link directly to these; the **Updates** button now opens the platform download (`FocusGuard-Setup.exe` on Windows, `focus-guard_amd64.deb` on Linux) in your browser, falling back to the GitHub Releases page if the direct link cannot be opened.
