@@ -32,6 +32,9 @@ else:
     Gdk = GLib = Gtk = Pango = None  # type: ignore[assignment]
 
 from . import (  # noqa: E402
+    changelog,
+    diagnostics,
+    help_content,
     icons,
     settings as settings_store,
     signals,
@@ -46,7 +49,13 @@ from .nudge import NudgeEpisode, build_nudge_copy  # noqa: E402
 from .nudge_gtk import NudgeWindow  # noqa: E402
 from .session import (  # noqa: E402
     DEFAULT_TASK,
+    FEEDBACK_ERROR,
+    FEEDBACK_INFO,
+    FEEDBACK_SUCCESS,
+    FEEDBACK_TRANSIENT_SEC,
+    FEEDBACK_WARNING,
     FIRST_RUN_HINT_DISMISS,
+    FIRST_RUN_HINT_FIND_HELP,
     FIRST_RUN_HINT_LINES,
     FIRST_RUN_HINT_TITLE,
     GOAL_PRESETS,
@@ -58,6 +67,7 @@ from .session import (  # noqa: E402
     SNOOZE_SEC,
     is_debian_family,
     normalize_grace_sec,
+    resolve_updates_target,
 )
 _HERO_CLASSES = ("fg-on", "fg-grace", "fg-strayed", "fg-paused", "fg-snoozed")
 PERSIST_WARNING_SEC = 60.0
@@ -123,6 +133,21 @@ progressbar.fg-strayed-bar progress {
     padding: 8px 10px;
     border-radius: 6px;
     font-weight: 600;
+}
+.fg-feedback-info {
+    color: alpha(@theme_fg_color, 0.85);
+}
+.fg-feedback-success {
+    color: #1a7f37;
+    font-weight: 500;
+}
+.fg-feedback-warning {
+    color: #9a6700;
+    font-weight: 600;
+}
+.fg-feedback-error {
+    color: #cf222e;
+    font-weight: 700;
 }
 .fg-hint {
     background-color: alpha(@theme_fg_color, 0.05);
@@ -289,6 +314,7 @@ class App:
             ("<Control>m", self._accel_toggle_compact),
             ("<Control><Shift>n", self._accel_focus_nudge),
             ("Escape", self._accel_escape_hide),
+            ("F1", self._accel_show_tutorial),
         ):
             key, mods = Gtk.accelerator_parse(spec)
             accel.connect(key, mods, Gtk.AccelFlags.VISIBLE, cb)
@@ -327,7 +353,24 @@ class App:
             line.set_selectable(True)
             line.set_can_focus(False)
             hint_box.pack_start(line, False, False, 0)
+        hint_help = Gtk.Label(label=FIRST_RUN_HINT_FIND_HELP)
+        hint_help.set_xalign(0.0)
+        hint_help.set_line_wrap(True)
+        hint_help.set_can_focus(False)
+        _add_style_class(hint_help, "fg-muted")
+        _add_style_class(hint_help, "fg-meta")
+        hint_box.pack_start(hint_help, False, False, 0)
         hint_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hint_tour = Gtk.Button.new_with_mnemonic("_Take the tour")
+        hint_tour.set_tooltip_text("Open the short tutorial")
+        _set_accessible(
+            hint_tour,
+            name="Take the tour",
+            description="Open the Focus Guard tutorial",
+        )
+        hint_tour.connect("clicked", self._on_show_tutorial)
+        self.hint_tour_btn = hint_tour
+        hint_actions.pack_end(hint_tour, False, False, 0)
         hint_dismiss = Gtk.Button(label=FIRST_RUN_HINT_DISMISS)
         hint_dismiss.set_tooltip_text("Dismiss these first-run tips")
         _set_accessible(
@@ -458,6 +501,14 @@ class App:
         _add_style_class(self.session_label, "fg-meta")
         _set_accessible(self.session_label, name="Session summary")
         hero_box.pack_start(self.session_label, False, False, 0)
+        self.version_label = Gtk.Label(label=f"v{diagnostics.app_version()}")
+        self.version_label.set_xalign(0.0)
+        self.version_label.set_selectable(True)
+        self.version_label.set_can_focus(False)
+        _add_style_class(self.version_label, "fg-muted")
+        _add_style_class(self.version_label, "fg-meta")
+        _set_accessible(self.version_label, name="Focus Guard version")
+        hero_box.pack_start(self.version_label, False, False, 0)
         vbox.pack_start(hero_frame, False, False, 0)
 
         # primary action bar (monitoring, app feedback, summary/rules, settings)
@@ -537,7 +588,7 @@ class App:
 
         fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.fb_row = fb_row
-        summary_btn = Gtk.Button.new_with_mnemonic("Daily summar_y…")
+        summary_btn = Gtk.Button.new_with_mnemonic("Focus summar_y…")
         summary_btn.set_tooltip_text(
             "View today's and 7-day focus summary"
         )
@@ -560,16 +611,63 @@ class App:
         fb_row.pack_start(manage_btn, False, False, 0)
 
         updates_btn = Gtk.Button.new_with_mnemonic("_Updates")
+        _updates_target = resolve_updates_target(
+            sys.platform, portable=False, debian_family=is_debian_family()
+        )
         updates_btn.set_tooltip_text(
-            "Download the latest .deb in your browser (opens the Releases page if that fails)"
+            f"{_updates_target['tooltip']} (opens the Releases page if that fails)"
         )
         _set_accessible(
             updates_btn,
-            description="Open your browser to download the latest Focus Guard .deb from GitHub Releases",
+            description=(
+                f"{_updates_target['tooltip']} (falls back to the GitHub Releases page)"
+            ),
         )
         updates_btn.connect("clicked", self._on_open_updates)
         fb_row.pack_start(updates_btn, False, False, 0)
         self.updates_btn = updates_btn
+
+        # help menu (secondary bar)
+        self.help_btn = Gtk.MenuButton.new()
+        self.help_btn.set_label("_Help")
+        self.help_btn.set_use_underline(True)
+        self.help_btn.set_tooltip_text(
+            "Tutorial, FAQ, keyboard shortcuts, changelog, documentation, and About"
+        )
+        _set_accessible(
+            self.help_btn,
+            name="Help",
+            description="Open help: tutorial, FAQ, shortcuts, changelog, documentation, about",
+        )
+        help_pop = Gtk.Popover()
+        help_pop.set_border_width(8)
+        help_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for label, accessible_name, callback in (
+            ("Tutorial…", "Tutorial", self._on_show_tutorial),
+            ("FAQ…", "FAQ", self._on_show_faq),
+            ("Keyboard shortcuts…", "Keyboard shortcuts", self._on_show_shortcuts),
+            ("Changelog…", "Changelog", self._on_show_changelog),
+            ("Documentation", "Documentation", self._on_open_docs),
+            ("About Focus Guard…", "About Focus Guard", self._on_about),
+        ):
+            item = Gtk.Button(label=label)
+            _set_accessible(item, name=accessible_name)
+            item.connect("clicked", callback)
+            help_box.pack_start(item, False, False, 0)
+            attr = {
+                "Tutorial…": "help_tutorial_btn",
+                "FAQ…": "help_faq_btn",
+                "Keyboard shortcuts…": "help_shortcuts_btn",
+                "Changelog…": "help_changelog_btn",
+                "Documentation": "help_docs_btn",
+                "About Focus Guard…": "help_about_btn",
+            }[label]
+            setattr(self, attr, item)
+        help_box.show_all()
+        help_pop.add(help_box)
+        self.help_btn.set_popover(help_pop)
+        self.help_popover = help_pop
+        fb_row.pack_end(self.help_btn, False, False, 0)
 
         # progressive-disclosure settings popover
         self.notify_chk = Gtk.CheckButton.new_with_mnemonic("_Notifications")
@@ -605,7 +703,7 @@ class App:
         )
         self.sound_chk.connect("toggled", self._on_sound_toggled)
 
-        grace_lbl = Gtk.Label.new_with_mnemonic("Nudge _delay:")
+        grace_lbl = Gtk.Label.new_with_mnemonic("Alert _delay:")
         self.grace_combo = Gtk.ComboBoxText()
         self._grace_values = [float(sec) for sec in GRACE_CHOICES]
         if not any(
@@ -658,6 +756,29 @@ class App:
         )
         self.show_hint_btn.connect("clicked", self._on_show_hint)
         pop_box.pack_start(self.show_hint_btn, False, False, 0)
+        self.show_tutorial_btn = Gtk.Button(label="Show tutorial")
+        self.show_tutorial_btn.set_tooltip_text("Open the Focus Guard tutorial again")
+        _set_accessible(
+            self.show_tutorial_btn,
+            name="Show tutorial",
+            description="Open the Focus Guard tutorial again",
+        )
+        self.show_tutorial_btn.connect("clicked", self._on_show_tutorial)
+        pop_box.pack_start(self.show_tutorial_btn, False, False, 0)
+        self.help_hint_label = Gtk.Label(
+            label="Tutorial, FAQ, shortcuts, Changelog, Documentation, and About are under Help."
+        )
+        self.help_hint_label.set_xalign(0.0)
+        self.help_hint_label.set_line_wrap(True)
+        self.help_hint_label.set_can_focus(False)
+        _add_style_class(self.help_hint_label, "fg-muted")
+        _add_style_class(self.help_hint_label, "fg-meta")
+        _set_accessible(
+            self.help_hint_label,
+            name="Help location",
+            description="Help menu holds tutorial, FAQ, shortcuts, changelog, documentation, and about",
+        )
+        pop_box.pack_start(self.help_hint_label, False, False, 0)
         pop_box.show_all()
         settings_pop.add(pop_box)
         settings_btn.set_popover(settings_pop)
@@ -699,6 +820,8 @@ class App:
         self.feedback.set_can_focus(False)
         _set_accessible(self.feedback, name="Task feedback")
         vbox.pack_start(self.feedback, False, False, 0)
+        if initial_feedback:
+            self._set_feedback(initial_feedback, FEEDBACK_INFO)
         self._sync_goal_dirty_state()
 
         # collapsible activity log (TextView inside ScrolledWindow inside Expander)
@@ -731,15 +854,15 @@ class App:
         )
         exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         exp_box.pack_start(self.scw, True, True, 0)
-        clear_btn = Gtk.Button.new_with_mnemonic("_Clear history")
+        clear_btn = Gtk.Button.new_with_mnemonic("_Clear activity log")
         clear_btn.set_tooltip_text(
-            "Clear the activity log without resetting drift detection"
+            "Clear the displayed activity log without resetting totals or drift detection"
         )
         _set_accessible(
             clear_btn,
             description="Clear the displayed activity log without resetting drift state",
         )
-        clear_btn.connect("clicked", self._clear_history)
+        clear_btn.connect("clicked", self._clear_activity_log)
         clear_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         clear_row.pack_end(clear_btn, False, False, 0)
         exp_box.pack_start(clear_row, False, False, 0)
@@ -770,8 +893,9 @@ class App:
         win.connect("delete-event", self._on_delete_event)
         win.connect("destroy", self._on_destroy)
         if start_minimized and self._tray is not None:
-            self.feedback.set_label(
-                "Minimized to tray — Focus Guard is still monitoring"
+            self._set_feedback(
+                "Minimized to tray — Focus Guard is still monitoring",
+                FEEDBACK_INFO,
             )
         else:
             win.show_all()
@@ -1030,7 +1154,7 @@ class App:
     def _hide_to_tray(self):
         """Hide the main window to the tray and inform the user."""
         self.win.hide()
-        self.feedback.set_label("Minimized to tray — Focus Guard is still monitoring")
+        self._set_feedback("Minimized to tray — Focus Guard is still monitoring", FEEDBACK_INFO)
         self._update_tray_labels()
 
     def _show_window(self):
@@ -1076,6 +1200,10 @@ class App:
         self._tray_toggle_pause()
         return True
 
+    def _accel_show_tutorial(self, *_args):
+        self._on_show_tutorial()
+        return True
+
     def _accel_toggle_break(self, *_args):
         self._on_snooze_clicked()
         return True
@@ -1112,7 +1240,7 @@ class App:
         persisted = self._persist_setting("first_run_hint_dismissed", False)
         self._sync_hint_visibility()
         if persisted:
-            self.feedback.set_label("First-run tips shown")
+            self._set_feedback("First-run tips shown", FEEDBACK_SUCCESS)
         return False
 
     def _maybe_warn_persist_error(self, now_mono):
@@ -1124,8 +1252,9 @@ class App:
         if last is not None and (float(now_mono) - last) < PERSIST_WARNING_SEC:
             return False
         self._last_persist_warning_ts = float(now_mono)
-        self.feedback.set_label(
-            "Couldn't save Focus Guard data — monitoring continues"
+        self._set_feedback(
+            "Couldn't save Focus Guard data — monitoring continues",
+            FEEDBACK_WARNING,
         )
         return True
 
@@ -1166,7 +1295,7 @@ class App:
         if self._has_unsaved_goal_edit():
             self.task_entry.set_text(self.task_keywords)
             self._sync_goal_dirty_state()
-            self.feedback.set_label("Edits reverted")
+            self._set_feedback("Edits reverted", FEEDBACK_SUCCESS)
             return True
         if self._nudge_is_active():
             self._dismiss_nudge()
@@ -1368,7 +1497,7 @@ class App:
             self.window_label.set_label(text)
 
     def _set_title_state(self, state_label):
-        title = "focus-guard — %s" % state_label
+        title = "focus-guard %s — %s" % (diagnostics.app_version(), state_label)
         if title != self._last_title:
             self._last_title = title
             self.win.set_title(title)
@@ -1566,7 +1695,7 @@ class App:
                 self.pause_btn.set_label("_Pause monitoring")
             self._last_eval_ts = None
             self.snooze_btn.set_label(self._break_btn_label())
-            self.feedback.set_label("Break ended — monitoring resumed")
+            self._set_feedback("Break ended — monitoring resumed", FEEDBACK_SUCCESS)
             self._apply_visual_state(
                 hero_text="ON TASK",
                 why_text="Break ended — monitoring resumed",
@@ -1588,8 +1717,9 @@ class App:
                 self.pause_btn.set_label("_Pause monitoring")
             self._last_eval_ts = None
             self.snooze_btn.set_label("End _Break")
-            self.feedback.set_label(
-                f"Break started ({mins}m) — monitoring will auto-resume"
+            self._set_feedback(
+                f"Break started ({mins}m) — monitoring will auto-resume",
+                FEEDBACK_SUCCESS,
             )
             self._apply_visual_state(
                 hero_text=f"SNOOZED ({mins}m 00s)",
@@ -1615,8 +1745,69 @@ class App:
             return False
         return True
 
+    def _set_feedback(self, text, kind=FEEDBACK_INFO, transient=False):
+        """Set the single feedback line with a severity class (not color-only)."""
+        if text:
+            self.feedback.set_label(text)
+        else:
+            self.feedback.set_label("")
+        ctx_fn = getattr(self.feedback, "get_style_context", None)
+        ctx = ctx_fn() if callable(ctx_fn) else None
+        if ctx is not None:
+            for cls in (
+                "fg-feedback-info",
+                "fg-feedback-success",
+                "fg-feedback-warning",
+                "fg-feedback-error",
+            ):
+                try:
+                    ctx.remove_class(cls)
+                except Exception:
+                    pass
+            if text:
+                try:
+                    ctx.add_class(f"fg-feedback-{kind}")
+                except Exception:
+                    pass
+        acc_fn = getattr(self.feedback, "get_accessible", None)
+        acc = acc_fn() if callable(acc_fn) else None
+        if acc is not None:
+            try:
+                label = {
+                    FEEDBACK_ERROR: "Error",
+                    FEEDBACK_WARNING: "Warning",
+                    FEEDBACK_SUCCESS: "Success",
+                }.get(kind, "Information")
+                acc.set_description(f"{label}: {text}" if text else "Status message")
+            except Exception:
+                pass
+        timeout_id = getattr(self, "_feedback_timeout_id", None)
+        if timeout_id is not None:
+            try:
+                GLib.source_remove(timeout_id)
+            except Exception:
+                pass
+            self._feedback_timeout_id = None
+        if text and (transient or kind == FEEDBACK_SUCCESS):
+            token = object()
+            self._feedback_token = token
+
+            def _clear():
+                if getattr(self, "_feedback_token", None) is token:
+                    self._feedback_timeout_id = None
+                    self._feedback_token = None
+                    self._set_feedback("")
+                return False
+
+            self._feedback_timeout_id = GLib.timeout_add(
+                int(FEEDBACK_TRANSIENT_SEC * 1000), _clear
+            )
+
+    def _clear_feedback(self):
+        self._set_feedback("")
+
     def _warn_settings_not_saved(self):
-        self.feedback.set_label(SETTINGS_SAVE_WARNING)
+        self._set_feedback(SETTINGS_SAVE_WARNING, FEEDBACK_WARNING)
 
     def _on_notify_toggled(self, btn):
         self.notify_enabled = bool(btn.get_active())
@@ -1641,13 +1832,16 @@ class App:
         self.grace_sec = sec
         self.monitor.set_grace(sec)
         if self._persist_setting("grace_sec", sec):
-            self.feedback.set_label(f"Alert delay set to {sec:g}s")
+            self._set_feedback(f"Alert delay set to {sec:g}s", FEEDBACK_SUCCESS)
 
-    def _clear_history(self, *_args):
+    def _clear_activity_log(self, *_args):
         self.items.clear()
         self._last_log_key = None
         self._refresh_list()
-        self.feedback.set_label("History cleared")
+        self._set_feedback(
+            "Activity log cleared (totals and drift state unchanged)",
+            FEEDBACK_SUCCESS,
+        )
 
     def _sync_goal_dirty_state(self):
         current = self.task_entry.get_text().strip()
@@ -1663,14 +1857,17 @@ class App:
         if dirty:
             self._goal_dirty = True
             if current:
-                self.feedback.set_label("Unsaved goal — press Enter to apply")
+                self._set_feedback(
+                    "Unsaved goal — press Enter to apply", FEEDBACK_WARNING
+                )
             else:
-                self.feedback.set_label(
-                    "Enter what you're working on, then press Enter to apply"
+                self._set_feedback(
+                    "Enter what you're working on, then press Enter to apply",
+                    FEEDBACK_WARNING,
                 )
         elif self._goal_dirty:
             self._goal_dirty = False
-            self.feedback.set_label("")
+            self._set_feedback("")
 
     def _on_task_entry_changed(self, *_args):
         self._sync_goal_dirty_state()
@@ -1681,7 +1878,7 @@ class App:
                 return False
             self.task_entry.set_text(self.task_keywords)
             self._sync_goal_dirty_state()
-            self.feedback.set_label("Edits reverted")
+            self._set_feedback("Edits reverted", FEEDBACK_SUCCESS)
             return True
         return False
 
@@ -1727,15 +1924,19 @@ class App:
     def _apply_task(self, _):
         text = self.task_entry.get_text().strip()
         if not text:
-            self.feedback.set_label("Please enter what you're working on")
+            self._set_feedback(
+                "Please enter what you're working on", FEEDBACK_ERROR
+            )
             return
         if text == self.task_keywords:
-            self.feedback.set_label("Goal unchanged: %s" % text)
+            self._set_feedback(f"Goal unchanged: {text}", FEEDBACK_INFO)
             return
         try:
             self.monitor.set_task(text)
         except ValueError:
-            self.feedback.set_label("Please enter what you're working on")
+            self._set_feedback(
+                "Please enter what you're working on", FEEDBACK_ERROR
+            )
             return
         self._active_task_text = self.task_keywords
         persisted = self._persist_setting("task", self.task_keywords)
@@ -1785,8 +1986,9 @@ class App:
         self._last_result = None
         self._update_app_buttons()
         if persisted:
-            self.feedback.set_label(
-                f"Goal set — matching: {', '.join(self.task.tokens)}"
+            self._set_feedback(
+                f"Goal set — matching: {', '.join(self.task.tokens)}",
+                FEEDBACK_SUCCESS,
             )
         else:
             self._warn_settings_not_saved()
@@ -1796,10 +1998,11 @@ class App:
             return False
         blocker = self._current_keyword_blocker()
         if blocker:
-            self.feedback.set_label(
+            self._set_feedback(
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
                 "override it. Use Manage rules to trust the keyword or "
-                "change your goal."
+                "change your goal.",
+                FEEDBACK_WARNING,
             )
             return False
         app_name = (
@@ -1808,16 +2011,16 @@ class App:
             else self._current_app_name()
         )
         if not app_name:
-            self.feedback.set_label("No active app to trust")
+            self._set_feedback("No active app to trust", FEEDBACK_ERROR)
             return False
         try:
             self.rules.remove_rule("flagged_apps", app_name)
             self.rules.trust_app(app_name)
         except OSError as exc:
-            self.feedback.set_label(f"Couldn't save rules — {exc}")
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
             self._update_app_buttons()
             return False
-        self.feedback.set_label(f"Trusted app '{app_name}'")
+        self._set_feedback(f"Trusted app '{app_name}'", FEEDBACK_SUCCESS)
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
         return False
@@ -1825,33 +2028,30 @@ class App:
     def _on_flag_app(self, *_args):
         app_name = self._current_app_name()
         if not app_name:
-            self.feedback.set_label("No active app to flag")
+            self._set_feedback("No active app to flag", FEEDBACK_ERROR)
             return
         try:
             self.rules.remove_rule("trusted_apps", app_name)
             self.rules.flag_app(app_name)
         except OSError as exc:
-            self.feedback.set_label(f"Couldn't save rules — {exc}")
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
             self._update_app_buttons()
             return
-        self.feedback.set_label(f"Flagged app '{app_name}' as distraction")
+        self._set_feedback(
+            f"Flagged app '{app_name}' as distraction", FEEDBACK_SUCCESS
+        )
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
 
     def _on_open_updates(self, *_args):
         current_time = getattr(Gdk, "CURRENT_TIME", 0)
-        if is_debian_family():
-            primary_url = LINUX_DEB_URL
-            primary_text = (
-                "Downloading the latest .deb in your browser — install it "
-                "with your package manager"
-            )
-        else:
-            primary_url = RELEASES_URL
-            primary_text = (
-                "Opened the GitHub Releases page — choose the download for "
-                "your Linux distribution"
-            )
+        target = resolve_updates_target(
+            sys.platform,
+            portable=False,
+            debian_family=is_debian_family(),
+        )
+        primary_url = target["url"]
+        primary_text = target["feedback"]
         try:
             opened = Gtk.show_uri_on_window(
                 self.win, primary_url, current_time
@@ -1859,7 +2059,7 @@ class App:
         except Exception:
             opened = False
         if opened:
-            self.feedback.set_label(primary_text)
+            self._set_feedback(primary_text, FEEDBACK_INFO)
             return True
         if primary_url != RELEASES_URL:
             try:
@@ -1869,12 +2069,13 @@ class App:
             except Exception:
                 opened = False
             if opened:
-                self.feedback.set_label(
-                    "Opened the GitHub Releases page to download the latest version"
+                self._set_feedback(
+                    "Opened the GitHub Releases page to download the latest version",
+                    FEEDBACK_INFO,
                 )
                 return True
-        self.feedback.set_label(
-            f"Could not open browser — visit {RELEASES_URL}"
+        self._set_feedback(
+            f"Could not open browser — visit {RELEASES_URL}", FEEDBACK_ERROR
         )
         return False
 
@@ -1915,7 +2116,15 @@ class App:
 
         def set_status(message):
             status_label.set_label(message)
-            self.feedback.set_label(message)
+            kind = FEEDBACK_INFO
+            lower = str(message).lower()
+            if "couldn't" in lower or "error" in lower or "failed" in lower:
+                kind = FEEDBACK_ERROR
+            elif "enter" in lower or "choose" in lower:
+                kind = FEEDBACK_WARNING
+            elif lower.startswith(("added", "removed")):
+                kind = FEEDBACK_SUCCESS
+            self._set_feedback(message, kind)
 
         def all_entries():
             all_rules = self.rules.list_rules()
@@ -2084,36 +2293,387 @@ class App:
         if not self._stopped:
             dialog.destroy()
 
+    def _open_external_url(self, url):
+        current_time = getattr(Gdk, "CURRENT_TIME", 0)
+        try:
+            opened = Gtk.show_uri_on_window(self.win, url, current_time)
+        except Exception:
+            opened = False
+        if opened:
+            return True
+        self._set_feedback(
+            f"Could not open browser — visit {url}", FEEDBACK_ERROR
+        )
+        return False
+
+    def _copy_text(self, text):
+        try:
+            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            clipboard.set_text(text, -1)
+            return True
+        except Exception:
+            return False
+
+    def _open_data_folder(self):
+        path = diagnostics.data_dir()
+        current_time = getattr(Gdk, "CURRENT_TIME", 0)
+        try:
+            opened = Gtk.show_uri_on_window(
+                self.win, f"file://{path}", current_time
+            )
+        except Exception:
+            opened = False
+        if opened:
+            self._set_feedback("Opened Focus Guard data folder", FEEDBACK_INFO)
+            return True
+        self._set_feedback(
+            f"Could not open data folder — {path}", FEEDBACK_ERROR
+        )
+        return False
+
+    def _on_open_docs(self, *_args):
+        self._open_external_url(help_content.HELP_URLS["docs"])
+        return False
+
+    def _on_show_changelog(self, *_args):
+        dialog = Gtk.Dialog(
+            title="Changelog",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(560, 460)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(12)
+        scw = Gtk.ScrolledWindow()
+        scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for release in changelog.CHANGELOG_ENTRIES:
+            heading_text = (
+                f"Version {release.version} — {release.date}"
+                if release.version != "Unreleased"
+                else "Unreleased — in development"
+            )
+            heading = Gtk.Label(label=heading_text)
+            heading.set_xalign(0.0)
+            heading.set_line_wrap(True)
+            heading.set_can_focus(False)
+            _add_style_class(heading, "fg-hint-title")
+            _set_accessible(
+                heading, name=f"Focus Guard {release.version} release notes"
+            )
+            box.pack_start(heading, False, False, 0)
+            for bullet in release.highlights:
+                lbl = Gtk.Label(label=f"• {bullet}")
+                lbl.set_xalign(0.0)
+                lbl.set_line_wrap(True)
+                lbl.set_selectable(True)
+                lbl.set_can_focus(False)
+                box.pack_start(lbl, False, False, 0)
+        scw.add(box)
+        content.pack_start(scw, True, True, 0)
+        dialog.show_all()
+        dialog.run()
+        if not self._stopped:
+            dialog.destroy()
+        return False
+
+    def _on_show_faq(self, *_args):
+        dialog = Gtk.Dialog(
+            title="FAQ — Focus Guard",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(560, 460)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(12)
+        scw = Gtk.ScrolledWindow()
+        scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for item in help_content.FAQ_ITEMS:
+            q = Gtk.Label(label=item.question)
+            q.set_xalign(0.0)
+            q.set_line_wrap(True)
+            q.set_can_focus(False)
+            _add_style_class(q, "fg-hint-title")
+            _set_accessible(q, name="FAQ question")
+            box.pack_start(q, False, False, 0)
+            a = Gtk.Label(label=item.answer)
+            a.set_xalign(0.0)
+            a.set_line_wrap(True)
+            a.set_selectable(True)
+            a.set_can_focus(False)
+            box.pack_start(a, False, False, 0)
+        scw.add(box)
+        content.pack_start(scw, True, True, 0)
+        dialog.show_all()
+        dialog.run()
+        if not self._stopped:
+            dialog.destroy()
+        return False
+
+    def _on_show_shortcuts(self, *_args):
+        dialog = Gtk.Dialog(
+            title="Keyboard shortcuts",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(480, 380)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(12)
+        for shortcut in help_content.SHORTCUTS:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            keys = Gtk.Label(label=shortcut.keys)
+            keys.set_xalign(0.0)
+            keys.set_can_focus(False)
+            _add_style_class(keys, "fg-mono")
+            action = Gtk.Label(label=shortcut.action)
+            action.set_xalign(0.0)
+            action.set_line_wrap(True)
+            action.set_selectable(True)
+            action.set_can_focus(False)
+            row.pack_start(keys, False, False, 0)
+            row.pack_start(action, True, True, 0)
+            content.pack_start(row, False, False, 0)
+        dialog.show_all()
+        dialog.run()
+        if not self._stopped:
+            dialog.destroy()
+        return False
+
+    def _on_about(self, *_args):
+        dialog = Gtk.Dialog(
+            title="About Focus Guard",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(480, 360)
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(12)
+        name = Gtk.Label(label=help_content.APP_DISPLAY_NAME)
+        name.set_xalign(0.0)
+        name.set_can_focus(False)
+        _add_style_class(name, "fg-hint-title")
+        content.pack_start(name, False, False, 0)
+        version = Gtk.Label(label=f"Version {diagnostics.app_version()}")
+        version.set_xalign(0.0)
+        version.set_selectable(True)
+        version.set_can_focus(False)
+        _set_accessible(version, name="Focus Guard version")
+        content.pack_start(version, False, False, 0)
+        offline = Gtk.Label(label="Offline · no telemetry")
+        offline.set_xalign(0.0)
+        offline.set_can_focus(False)
+        content.pack_start(offline, False, False, 0)
+        license_label = Gtk.Label(label=help_content.LICENSE_LABEL)
+        license_label.set_xalign(0.0)
+        license_label.set_can_focus(False)
+        content.pack_start(license_label, False, False, 0)
+        path_label = Gtk.Label(label=f"Data folder: {diagnostics.data_dir()}")
+        path_label.set_xalign(0.0)
+        path_label.set_line_wrap(True)
+        path_label.set_selectable(True)
+        path_label.set_can_focus(False)
+        _add_style_class(path_label, "fg-meta")
+        content.pack_start(path_label, False, False, 0)
+
+        actions = [
+            ("Changelog…", self._on_show_changelog),
+            ("Documentation", self._on_open_docs),
+            (
+                help_content.ISSUES_LABEL,
+                lambda *_: self._open_external_url(help_content.ISSUES_URL),
+            ),
+            (
+                help_content.REPO_LABEL,
+                lambda *_: self._open_external_url(help_content.REPO_URL),
+            ),
+            ("Open data folder", lambda *_: self._open_data_folder()),
+        ]
+        for label, callback in actions:
+            btn = Gtk.Button(label=label)
+            _set_accessible(btn, name=label)
+            btn.connect("clicked", callback)
+            content.pack_start(btn, False, False, 0)
+        copy_btn = Gtk.Button(label="Copy diagnostics")
+        _set_accessible(copy_btn, name="Copy diagnostics")
+
+        def on_copy(*_args):
+            if self._copy_text(diagnostics.build_diagnostics(ui="GTK 3")):
+                self._set_feedback("Copied diagnostics", FEEDBACK_SUCCESS)
+            else:
+                self._set_feedback(
+                    "Could not copy diagnostics to clipboard", FEEDBACK_ERROR
+                )
+
+        copy_btn.connect("clicked", on_copy)
+        content.pack_start(copy_btn, False, False, 0)
+        dialog.show_all()
+        dialog.run()
+        if not self._stopped:
+            dialog.destroy()
+        return False
+
+    def _on_show_tutorial(self, *_args):
+        pages = help_content.TUTORIAL_PAGES
+        if not pages:
+            return False
+        dialog = Gtk.Dialog(
+            title="Tutorial — How Focus Guard works",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(560, 380)
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(12)
+        counter = Gtk.Label(label=f"1 of {len(pages)}")
+        counter.set_xalign(0.0)
+        counter.set_can_focus(False)
+        _add_style_class(counter, "fg-meta")
+        title = Gtk.Label(label=pages[0].title)
+        title.set_xalign(0.0)
+        title.set_line_wrap(True)
+        title.set_can_focus(False)
+        _add_style_class(title, "fg-hint-title")
+        body = Gtk.Label(label=pages[0].body)
+        body.set_xalign(0.0)
+        body.set_line_wrap(True)
+        body.set_selectable(True)
+        body.set_can_focus(False)
+        _set_accessible(counter, name="Tutorial page")
+        _set_accessible(title, name="Tutorial page title")
+        _set_accessible(body, name="Tutorial page content")
+        content.pack_start(counter, False, False, 0)
+        content.pack_start(title, False, False, 0)
+        content.pack_start(body, True, True, 0)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        skip_btn = Gtk.Button(label="Skip")
+        back_btn = Gtk.Button(label="Back")
+        next_btn = Gtk.Button(label="Next")
+        buttons.pack_start(skip_btn, False, False, 0)
+        buttons.pack_end(next_btn, False, False, 0)
+        buttons.pack_end(back_btn, False, False, 0)
+        content.pack_start(buttons, False, False, 0)
+        self._tutorial_dialog = dialog
+        self._tutorial_page = 0
+
+        def finish(mark=True):
+            if mark:
+                self._persist_setting(
+                    "tutorial_completed_version", help_content.TUTORIAL_VERSION
+                )
+            self._tutorial_dialog = None
+            try:
+                dialog.response(Gtk.ResponseType.CLOSE)
+            except Exception:
+                dialog.destroy()
+
+        def render():
+            index = self._tutorial_page
+            page = pages[index]
+            counter.set_label(f"{index + 1} of {len(pages)}")
+            title.set_label(page.title)
+            body.set_label(page.body)
+            back_btn.set_sensitive(index > 0)
+            next_btn.set_label(
+                "Finish" if index == len(pages) - 1 else "Next"
+            )
+
+        def on_back(*_args):
+            self._tutorial_page = max(0, self._tutorial_page - 1)
+            render()
+
+        def on_next(*_args):
+            if self._tutorial_page >= len(pages) - 1:
+                finish()
+                return
+            self._tutorial_page += 1
+            render()
+
+        back_btn.connect("clicked", on_back)
+        next_btn.connect("clicked", on_next)
+        skip_btn.connect("clicked", lambda *_: finish(mark=True))
+        dialog.connect("response", lambda *_a: finish(mark=False))
+        render()
+        dialog.show_all()
+        dialog.run()
+        self._tutorial_dialog = None
+        if not self._stopped:
+            dialog.destroy()
+        return False
+
     def _on_show_summary(self, *_args):
         records = summary.read_log_records(log_file=self.monitor._log_file)
         day_rep = summary.summarize(records, days=1)
         week_rep = summary.summarize(records, days=7)
+        sections = summary.summary_display_sections(day_rep, week_rep)
 
         dialog = Gtk.Dialog(
             title="Focus Summary",
             transient_for=self.win,
             flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
         )
-        dialog.set_default_size(460, 320)
+        dialog.set_default_size(500, 420)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         content = dialog.get_content_area()
         content.set_spacing(10)
         content.set_border_width(12)
 
+        copy_btn = Gtk.Button(label="Copy summary")
+        _set_accessible(copy_btn, name="Copy summary")
+
+        def on_copy(*_args):
+            text = summary.summary_copy_text(day_rep, week_rep)
+            if self._copy_text(text):
+                self._set_feedback("Copied focus summary", FEEDBACK_SUCCESS)
+            else:
+                self._set_feedback(
+                    "Could not copy summary to clipboard", FEEDBACK_ERROR
+                )
+
+        copy_btn.connect("clicked", on_copy)
+        content.pack_start(copy_btn, False, False, 0)
+
         scw = Gtk.ScrolledWindow()
         scw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        summary_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        for text in (
-            summary.format_summary(day_rep),
-            summary.format_summary(week_rep),
-        ):
-            lbl = Gtk.Label(label=text)
-            lbl.set_xalign(0.0)
-            lbl.set_line_wrap(True)
-            lbl.set_selectable(True)
-            lbl.set_can_focus(False)
-            _add_style_class(lbl, "fg-mono")
-            summary_box.pack_start(lbl, False, False, 0)
+        summary_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for section_title, rows in sections:
+            heading = Gtk.Label(label=section_title)
+            heading.set_xalign(0.0)
+            heading.set_can_focus(False)
+            _add_style_class(heading, "fg-hint-title")
+            _set_accessible(heading, name=f"{section_title} summary")
+            summary_box.pack_start(heading, False, False, 0)
+            if not rows:
+                empty = Gtk.Label(
+                    label="No activity recorded yet — Focus Guard logs while it monitors."
+                )
+                empty.set_xalign(0.0)
+                empty.set_line_wrap(True)
+                empty.set_selectable(True)
+                empty.set_can_focus(False)
+                _add_style_class(empty, "fg-muted")
+                summary_box.pack_start(empty, False, False, 0)
+                continue
+            for label_text, value_text in rows:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                row.pack_start(
+                    Gtk.Label(label=label_text), False, False, 0
+                )
+                val = Gtk.Label(label=value_text)
+                val.set_xalign(1.0)
+                val.set_selectable(True)
+                val.set_can_focus(False)
+                row.pack_end(val, False, False, 0)
+                summary_box.pack_start(row, False, False, 0)
         scw.add(summary_box)
         content.pack_start(scw, True, True, 0)
 
@@ -2138,7 +2698,7 @@ class App:
 
     def _on_alert_error(self, message):
         if not self._stopped:
-            self.feedback.set_label(message)
+            self._set_feedback(message, FEEDBACK_WARNING)
         return False
 
     def _alert_loop(self):
@@ -2386,7 +2946,7 @@ class App:
         self._maybe_warn_persist_error(now_mono)
         if outcome.get("snooze_resumed"):
             self.snooze_btn.set_label(self._break_btn_label())
-            self.feedback.set_label("Break ended — monitoring resumed")
+            self._set_feedback("Break ended — monitoring resumed", FEEDBACK_SUCCESS)
             if self.notify_enabled:
                 try:
                     self._alert_q.put_nowait(

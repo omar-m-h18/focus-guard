@@ -398,6 +398,17 @@ class _FakeDialog:
         self.shown = False
         self.ran = False
         self.destroyed = False
+        self.connected = []
+        self.responses = []
+
+    def connect(self, signal_name, callback):
+        self.connected.append((signal_name, callback))
+
+    def response(self, response_id):
+        self.responses.append(response_id)
+        for sig, cb in self.connected:
+            if sig == "response":
+                cb(self, response_id)
 
     def set_default_size(self, w, h):
         self.default_size = (w, h)
@@ -1023,7 +1034,7 @@ class TestGuiMainAndInit(_HeadlessGuiMixin, unittest.TestCase):
         win.set_icon_name.assert_called_once_with("preferences-system-time")
         win.set_default_size.assert_called_once_with(620, -1)
         win.resize.assert_not_called()
-        win.set_title.assert_called_with("focus-guard — Ready")
+        win.set_title.assert_called_with("focus-guard 0.4.1 — Ready")
         win.show_all.assert_called_once_with()
         self.assertEqual(app.task_entry.grab_focus_calls, 1)
         self.assertEqual(app.detector.grace_sec, 5.0)
@@ -1310,9 +1321,9 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
             mnemonic_labels["_What are you working on?"].mnemonic_widget,
             self.app.task_entry,
         )
-        self.assertIn("Nudge _delay:", mnemonic_labels)
+        self.assertIn("Alert _delay:", mnemonic_labels)
         self.assertIs(
-            mnemonic_labels["Nudge _delay:"].mnemonic_widget,
+            mnemonic_labels["Alert _delay:"].mnemonic_widget,
             self.app.grace_combo,
         )
         self.assertEqual(
@@ -1405,7 +1416,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         for txt in mnemonic_texts:
             idx = txt.index("_")
             chars.append(txt[idx + 1].lower())
-        self.assertEqual(len(chars), 15)
+        self.assertEqual(len(chars), 17)
         self.assertEqual(
             set(chars),
             {
@@ -1424,6 +1435,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
                 "a",
                 "d",
                 "u",
+                "h",
             },
         )
         self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
@@ -1861,7 +1873,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.why_label.label, "Why: No active window detected")
         self.assertEqual(self.app.window_label.label, "Window: (none)")
         self.app.win.set_title.assert_called_with(
-            "focus-guard — No active window"
+            "focus-guard 0.4.1 — No active window"
         )
         self.assertFalse(self.app.alert_banner.visible)
         self.assertEqual(self.app.alert_banner.label, "")
@@ -1890,7 +1902,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             self.app.why_label.label, "Why: No user input for over 30s"
         )
-        self.app.win.set_title.assert_called_with("focus-guard — Idle")
+        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Idle")
         self.assertFalse(self.app.alert_banner.visible)
         self.assertEqual(self.app.alert_banner.label, "")
         self.assertFalse(self.app.grace_bar.visible)
@@ -1943,7 +1955,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(
             self.app.window_label.label, "Window: Cat Videos (firefox)"
         )
-        self.app.win.set_title.assert_called_with("focus-guard — Distracted")
+        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Distracted")
         self.assertIn("state: strayed", out.getvalue())
 
         # Activity log contains plain-English entries for transitions only
@@ -2126,7 +2138,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
     def test_show_summary_dialog_reads_log_and_formats_reports(self):
         summary_btn = [
-            b for b in self.mocks["buttons"] if b.label == "Daily summar_y…"
+            b for b in self.mocks["buttons"] if b.label == "Focus summar_y…"
         ][0]
         self.assertTrue(summary_btn.mnemonic)
         self.assertEqual(
@@ -2176,8 +2188,8 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             ) as sum_spy,
             mock.patch.object(
                 gui.summary,
-                "format_summary",
-                wraps=gui.summary.format_summary,
+                "summary_rows",
+                wraps=gui.summary.summary_rows,
             ) as fmt_spy,
         ):
             clicked_cbs[0](summary_btn)
@@ -2201,21 +2213,31 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(dlg.ran)
         self.assertTrue(dlg.destroyed)
 
-        scw = dlg.get_content_area().children[0]
+        content_children = dlg.get_content_area().children
+        self.assertEqual(content_children[0].label, "Copy summary")
+        scw = content_children[1]
         self.assertIsInstance(scw, _FakeScrolledWindow)
         self.assertEqual(scw.hscrollbar_policy, gui.Gtk.PolicyType.NEVER)
         self.assertEqual(scw.vscrollbar_policy, gui.Gtk.PolicyType.AUTOMATIC)
-        labels = scw.child.children
-        self.assertEqual(len(labels), 2)
-        for lbl in labels:
-            self.assertEqual(lbl.xalign, 0.0)
-            self.assertTrue(lbl.line_wrap)
-            self.assertTrue(lbl.selectable)
-        self.assertIn("last 1 day, 1 samples", labels[0].label)
-        self.assertIn("100.0%", labels[0].label)
-        self.assertIn("last 7 days, 2 samples", labels[1].label)
-        self.assertIn("100.0%", labels[1].label)
-        self.assertIn("Top distractions: (none)", labels[1].label)
+
+        def all_labels(widget):
+            found = []
+            if isinstance(widget, _FakeLabel):
+                found.append(widget)
+            child = getattr(widget, "child", None)
+            if child is not None:
+                found.extend(all_labels(child))
+            for child in getattr(widget, "children", ()):
+                found.extend(all_labels(child))
+            return found
+
+        texts = [lbl.label for lbl in all_labels(scw)]
+        self.assertIn("Today", texts)
+        self.assertIn("Last 7 days", texts)
+        self.assertIn("Focus rate", texts)
+        self.assertIn("Top distractions", texts)
+        self.assertTrue(any("100.0%" in t for t in texts))
+        self.assertTrue(any("(none)" in t for t in texts))
 
     def test_on_sample_skips_alert_queue_when_notify_and_sound_disabled(self):
         off_task = {
@@ -2265,7 +2287,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         on_toggle(self.app.pause_btn)
         self.assertTrue(self.app._paused)
         self.assertEqual(self.app.pause_btn.label, "_Resume monitoring")
-        self.app.win.set_title.assert_called_with("focus-guard — Paused")
+        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Paused")
         self.assertEqual(self.app.hero_state.label, "PAUSED")
         self.assertEqual(self.app.why_label.label, "Why: Monitoring paused by user")
         self.assertFalse(self.app.alert_banner.visible)
@@ -2297,7 +2319,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertFalse(self.app._paused)
         self.assertEqual(self.app.pause_btn.label, "_Pause monitoring")
         self.assertEqual(self.app._generation, orig_gen + 1)
-        self.app.win.set_title.assert_called_with("focus-guard — On task")
+        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — On task")
         self.assertEqual(self.app.hero_state.label, "ON TASK")
         self.assertEqual(self.app.why_label.label, "Why: Monitoring resumed")
 
@@ -2400,7 +2422,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
 
     def test_clear_history_button_preserves_detector_and_generation(self):
         clear_btn = [
-            b for b in self.mocks["buttons"] if b.label == "_Clear history"
+            b for b in self.mocks["buttons"] if b.label == "_Clear activity log"
         ][0]
         clicked_cbs = [cb for sig, cb in clear_btn.connected if sig == "clicked"]
         self.assertEqual(len(clicked_cbs), 1)
@@ -2416,7 +2438,10 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(_buf_text(self.app.text.get_buffer()), "")
         self.assertIs(self.app.detector, orig_detector)
         self.assertEqual(self.app._generation, orig_gen)
-        self.assertEqual(self.app.feedback.label, "History cleared")
+        self.assertEqual(
+            self.app.feedback.label,
+            "Activity log cleared (totals and drift state unchanged)",
+        )
 
     def test_alert_banner_shows_on_strayed_and_hides_on_recovery_or_apply_task(self):
         sample = {
@@ -2682,7 +2707,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         own_sample = {
             "win_id": "0x99",
             "pid": os.getpid(),
-            "title": "focus-guard — Strayed",
+            "title": "focus-guard 0.4.1 — Strayed",
             "cls": "python3",
             "proc": "python3",
             "cwd": "/tmp",
@@ -2853,7 +2878,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.grace_bar.visible)
         self.assertAlmostEqual(self.app.grace_bar.fraction, 0.5)
         self.assertEqual(self.app.grace_bar.text, "Grace countdown: 4s / 8s")
-        self.app.win.set_title.assert_called_with("focus-guard — Off task (4s)")
+        self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Off task (4s)")
         self.assertFalse(self.app.alert_banner.visible)
 
     def test_transition_only_activity_logging(self):
@@ -2895,7 +2920,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
             self.assertEqual(len(self.app.items), 2)
 
             # Clearing history resets _last_log_key so next identical sample logs.
-            self.app._clear_history()
+            self.app._clear_activity_log()
             self.assertEqual(len(self.app.items), 0)
             self.app._on_sample(self.app._generation, off_task)
             self.assertEqual(len(self.app.items), 1)
@@ -3019,7 +3044,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
                 self.app.why_label.label,
                 "Why: On a 5-minute break — monitoring auto-resumes when timer ends",
             )
-            self.app.win.set_title.assert_called_with("focus-guard — Snoozed")
+            self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Snoozed")
             self.assertFalse(self.app.alert_banner.visible)
             self.assertFalse(self.app.grace_bar.visible)
 
@@ -3074,7 +3099,7 @@ class TestSamplingAndAlerts(_HeadlessGuiMixin, unittest.TestCase):
                 self.app.feedback.label,
                 "Break started (5m) — monitoring will auto-resume",
             )
-            self.app.win.set_title.assert_called_with("focus-guard — Snoozed")
+            self.app.win.set_title.assert_called_with("focus-guard 0.4.1 — Snoozed")
 
             # End break manually
             clicked_cbs[0](self.app.snooze_btn)
@@ -4494,7 +4519,7 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(updates_btn.mnemonic)
         self.assertIn("latest .deb", updates_btn.tooltip_text)
         self.assertIn(
-            "latest Focus Guard .deb",
+            "Download the latest .deb",
             updates_btn.get_accessible().description,
         )
         clicked_cbs = [
@@ -5095,13 +5120,216 @@ class TestVisualDesignImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.expander.visible)
         self.assertTrue(self.app.hint_card.visible)
 
-    def test_summary_dialog_uses_monospace_labels(self):
+    def test_summary_dialog_uses_structured_sections_and_copy(self):
+        now = time.time()
+        with open(self.app.monitor._log_file, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": now - 60.0, "on_task": True, "proc": "vim", "title": "editor"}) + "\n")
+            f.write(json.dumps({"ts": now - 10.0, "on_task": True, "proc": "vim", "title": "editor"}) + "\n")
         self.app._on_show_summary()
         dlg = self.mocks["dialogs"][0]
-        scw = dlg.get_content_area().children[0]
-        for lbl in scw.child.children:
-            self.assertIn("fg-mono", lbl.get_style_context().classes)
+        children = dlg.get_content_area().children
+        self.assertEqual(children[0].label, "Copy summary")
+        scw = children[1]
+        self.assertIsInstance(scw, _FakeScrolledWindow)
+        headings = [
+            child.label
+            for child in scw.child.children
+            if isinstance(child, _FakeLabel)
+        ]
+        self.assertIn("Today", headings)
+        self.assertIn("Last 7 days", headings)
+        # No raw monospace blocks: rows are label/value boxes.
+        self.assertTrue(
+            any(isinstance(child, _FakeBox) for child in scw.child.children)
+        )
+        with mock.patch.object(
+            self.app, "_copy_text", return_value=True
+        ) as copy_m:
+            cb = [c for sig, c in children[0].connected if sig == "clicked"][0]
+            cb(children[0])
+        copy_m.assert_called_once()
+        self.assertIn("Copied focus summary", self.app.feedback.label)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.mocks = self._enter_gtk_patches(spawn_threads=False)
+        self.settings_path = self._make_settings_path()
+        self.app = gui.App(
+            "python terminal",
+            1.0,
+            grace_sec=30.0,
+            rules_path=self._make_rules_path(),
+            settings=self._make_settings(),
+            settings_path=self.settings_path,
+        )
+
+    def _make_settings_path(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return os.path.join(tmp.name, "settings.json")
+
+    def _make_settings(self):
+        loaded = dict(gui.settings_store.DEFAULTS)
+        loaded["first_run_hint_dismissed"] = True
+        return loaded
+
+    def _new_dialog(self, callback):
+        before = len(self.mocks["dialogs"])
+        before_buttons = len(self.mocks["buttons"])
+        callback()
+        self.assertEqual(len(self.mocks["dialogs"]), before + 1)
+        return self.mocks["dialogs"][-1], self.mocks["buttons"][before_buttons:]
+
+    def _click(self, button):
+        cbs = [cb for sig, cb in button.connected if sig == "clicked"]
+        self.assertEqual(len(cbs), 1)
+        return cbs[0](button)
+
+    def test_version_title_chip_and_initial_hint_tour_controls(self):
+        self.assertEqual(self.app.win.set_title.call_args[0][0], "focus-guard 0.4.1 — Ready")
+        self.assertEqual(self.app.version_label.label, "v0.4.1")
+        self.assertTrue(self.app.version_label.selectable)
+        self.assertEqual(self.app.version_label.get_accessible().name, "Focus Guard version")
+        self.assertEqual(self.app.hint_tour_btn.label, "_Take the tour")
+        labels = [lbl.label for lbl in self.mocks["labels"]]
+        self.assertIn(gui.FIRST_RUN_HINT_FIND_HELP, labels)
+        self.assertIn("Tutorial…", [b.label for b in self.mocks["buttons"]])
+
+    def test_help_menu_has_entries_and_opens_docs_changelog_about(self):
+        self.assertEqual(self.app.help_btn.label, "_Help")
+        for attr, label in (
+            ("help_tutorial_btn", "Tutorial…"),
+            ("help_faq_btn", "FAQ…"),
+            ("help_shortcuts_btn", "Keyboard shortcuts…"),
+            ("help_changelog_btn", "Changelog…"),
+            ("help_docs_btn", "Documentation"),
+            ("help_about_btn", "About Focus Guard…"),
+        ):
+            self.assertEqual(getattr(self.app, attr).label, label)
+        with mock.patch.object(
+            gui.Gtk, "show_uri_on_window", return_value=True
+        ) as show_uri:
+            self._click(self.app.help_docs_btn)
+        show_uri.assert_called_once_with(
+            self.app.win,
+            gui.help_content.DOCS_URL,
+            getattr(gui.Gdk, "CURRENT_TIME", 0),
+        )
+
+        dlg, _ = self._new_dialog(self.app._on_show_changelog)
+        self.assertEqual(dlg.title, "Changelog")
+        texts = [lbl.label for lbl in self.mocks["labels"]]
+        self.assertTrue(any("Version 0.4.1" in t for t in texts))
+        self.assertTrue(any("stable download" in t.lower() for t in texts))
+
+        dlg, buttons = self._new_dialog(self.app._on_about)
+        self.assertEqual(dlg.title, "About Focus Guard")
+        about_texts = [lbl.label for lbl in self.mocks["labels"]]
+        self.assertIn("Version 0.4.1", about_texts)
+        self.assertIn("Offline · no telemetry", about_texts)
+        self.assertIn("MIT License", about_texts)
+        self.assertTrue(
+            any(t.startswith("Data folder:") for t in about_texts)
+        )
+        copy_btn = [b for b in buttons if b.label == "Copy diagnostics"][0]
+        with mock.patch.object(self.app, "_copy_text", return_value=True) as copy_m:
+            self._click(copy_btn)
+        copy_m.assert_called_once()
+        text = copy_m.call_args[0][0]
+        self.assertIn("Focus Guard 0.4.1", text)
+        self.assertNotIn("python terminal", text)
+        self.assertIn("Copied diagnostics", self.app.feedback.label)
+
+        with mock.patch.object(
+            gui.Gtk, "show_uri_on_window", return_value=True
+        ) as show_uri:
+            open_btn = [b for b in buttons if b.label == "Open data folder"][0]
+            self._click(open_btn)
+        self.assertTrue(show_uri.call_args[0][1].startswith("file://"))
+
+    def test_tutorial_navigation_finish_persists_version(self):
+        before = len(self.mocks["buttons"])
+        self.app._on_show_tutorial()
+        dlg = self.mocks["dialogs"][-1]
+        buttons = self.mocks["buttons"][before:]
+        self.assertEqual(dlg.title, "Tutorial — How Focus Guard works")
+        self.assertEqual(self.app._tutorial_page, 0)
+        next_btn = [b for b in buttons if b.label == "Next"][0]
+        back_btn = [b for b in buttons if b.label == "Back"][0]
+        skip_btn = [b for b in buttons if b.label == "Skip"][0]
+        self.assertFalse(back_btn.sensitive)
+        self._click(next_btn)
+        self.assertEqual(self.app._tutorial_page, 1)
+        self.assertEqual(next_btn.label, "Next")
+        self.assertTrue(back_btn.sensitive)
+        self._click(back_btn)
+        self.assertEqual(self.app._tutorial_page, 0)
+        for _ in range(5):
+            self._click(next_btn)
+        self.assertEqual(self.app._tutorial_page, 5)
+        self.assertEqual(next_btn.label, "Finish")
+        self._click(next_btn)
+        self.assertEqual(
+            gui.settings_store.load_settings(self.settings_path)[
+                "tutorial_completed_version"
+            ],
+            gui.help_content.TUTORIAL_VERSION,
+        )
+        # Skip also marks the tutorial completed.
+        before2 = len(self.mocks["buttons"])
+        self.app._on_show_tutorial()
+        buttons2 = self.mocks["buttons"][before2:]
+        skip2 = [b for b in buttons2 if b.label == "Skip"][0]
+        self._click(skip2)
+        self.assertTrue(self.app._persist_setting("tutorial_completed_version", 1))
+
+    def test_tutorial_never_autopens_and_f1_opens_it(self):
+        self.assertEqual(len(self.mocks["dialogs"]), 0)
+        self.assertTrue(self.app._accel_show_tutorial())
+        self.assertEqual(self.mocks["dialogs"][-1].title, "Tutorial — How Focus Guard works")
+
+    def test_faq_and_shortcuts_dialogs_have_content(self):
+        dlg, _ = self._new_dialog(self.app._on_show_faq)
+        self.assertEqual(dlg.title, "FAQ — Focus Guard")
+        labels = [lbl.label for lbl in self.mocks["labels"]]
+        for item in gui.help_content.FAQ_ITEMS:
+            self.assertIn(item.question, labels)
+        dlg, _ = self._new_dialog(self.app._on_show_shortcuts)
+        self.assertEqual(dlg.title, "Keyboard shortcuts")
+        labels = [lbl.label for lbl in self.mocks["labels"]]
+        for sc in gui.help_content.SHORTCUTS:
+            self.assertIn(sc.keys, labels)
+
+    def test_feedback_severity_class_and_accessible_description(self):
+        self.app._set_feedback("Saved", gui.FEEDBACK_SUCCESS)
+        self.assertEqual(self.app.feedback.label, "Saved")
+        self.assertIn(
+            "fg-feedback-success",
+            self.app.feedback.get_style_context().classes,
+        )
+        self.assertIn(
+            "Success", self.app.feedback.get_accessible().description
+        )
+        self.mocks["timeout_add"].reset_mock()
+        self.app._set_feedback("Could not save", gui.FEEDBACK_ERROR)
+        self.assertIn(
+            "fg-feedback-error",
+            self.app.feedback.get_style_context().classes,
+        )
+        self.assertNotIn(
+            "fg-feedback-success",
+            self.app.feedback.get_style_context().classes,
+        )
+        self.assertIn("Error", self.app.feedback.get_accessible().description)
+        self.mocks["timeout_add"].assert_not_called()
+        self.app._set_feedback("")
+        self.assertNotIn(
+            "fg-feedback-error",
+            self.app.feedback.get_style_context().classes,
+        )

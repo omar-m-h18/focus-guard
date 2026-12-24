@@ -19,7 +19,16 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from . import icons, settings as settings_store, signals, state, summary
+from . import (
+    changelog,
+    diagnostics,
+    help_content,
+    icons,
+    settings as settings_store,
+    signals,
+    state,
+    summary,
+)
 from .matcher import Task, keyword_blocker
 from .monitor import Monitor
 from .notifier import bell, notify_actionable
@@ -27,7 +36,13 @@ from .nudge import NudgeEpisode, build_nudge_copy
 from .nudge_qt import NudgeWindow
 from .session import (
     DEFAULT_TASK,
+    FEEDBACK_ERROR,
+    FEEDBACK_INFO,
+    FEEDBACK_SUCCESS,
+    FEEDBACK_TRANSIENT_SEC,
+    FEEDBACK_WARNING,
     FIRST_RUN_HINT_DISMISS,
+    FIRST_RUN_HINT_FIND_HELP,
     FIRST_RUN_HINT_LINES,
     FIRST_RUN_HINT_TITLE,
     GOAL_PRESETS,
@@ -40,6 +55,7 @@ from .session import (
     SNOOZE_SEC,
     format_session_text,
     normalize_grace_sec,
+    resolve_updates_target,
     truncate_app_name,
 )
 
@@ -154,6 +170,21 @@ QFrame#fgHint {
 }
 QLabel#fgHintTitle {
     font-weight: 600;
+}
+QLabel[fgFeedback="success"] {
+    color: #1a7f37;
+    font-weight: 500;
+}
+QLabel[fgFeedback="warning"] {
+    color: #9a6700;
+    font-weight: 600;
+}
+QLabel[fgFeedback="error"] {
+    color: #cf222e;
+    font-weight: 700;
+}
+QLabel[fgFeedback="info"] {
+    color: palette(text);
 }
 """
 
@@ -337,8 +368,22 @@ class WinApp:
                 QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
             )
             hint_layout.addWidget(line)
+        hint_help = QtWidgets.QLabel(FIRST_RUN_HINT_FIND_HELP)
+        hint_help.setWordWrap(True)
+        hint_help.setObjectName("fgMeta")
+        hint_layout.addWidget(hint_help)
         hint_actions = QtWidgets.QHBoxLayout()
         hint_actions.addStretch(1)
+        hint_tour = QtWidgets.QPushButton("Take &the tour")
+        hint_tour.setToolTip("Open the short tutorial")
+        _set_accessible(
+            hint_tour,
+            name="Take the tour",
+            description="Open the Focus Guard tutorial",
+        )
+        hint_tour.clicked.connect(self._on_show_tutorial)
+        self.hint_tour_btn = hint_tour
+        hint_actions.addWidget(hint_tour)
         hint_dismiss = QtWidgets.QPushButton(FIRST_RUN_HINT_DISMISS)
         hint_dismiss.setToolTip("Dismiss these first-run tips")
         _set_accessible(
@@ -466,6 +511,13 @@ class WinApp:
         self.session_label.setObjectName("fgMeta")
         _set_accessible(self.session_label, name="Session summary")
         hero_layout.addWidget(self.session_label)
+        self.version_label = QtWidgets.QLabel(f"v{diagnostics.app_version()}")
+        self.version_label.setObjectName("fgMeta")
+        self.version_label.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        _set_accessible(self.version_label, name="Focus Guard version")
+        hero_layout.addWidget(self.version_label)
         root.addWidget(hero_frame)
 
         # Primary action bar
@@ -548,7 +600,7 @@ class WinApp:
         fb_row.setContentsMargins(0, 0, 0, 0)
         fb_row.setSpacing(8)
 
-        self.summary_btn = QtWidgets.QPushButton("Daily summar&y…")
+        self.summary_btn = QtWidgets.QPushButton("Focus summar&y…")
         self.summary_btn.setToolTip("View today's and 7-day focus summary")
         _set_accessible(
             self.summary_btn,
@@ -567,8 +619,13 @@ class WinApp:
         fb_row.addWidget(self.manage_btn)
 
         self.updates_btn = QtWidgets.QPushButton("&Updates")
+        _updates_target = resolve_updates_target(
+            "win32",
+            portable=is_portable_windows_build(),
+            debian_family=False,
+        )
         self.updates_btn.setToolTip(
-            "Download the latest Windows installer in your browser (opens the Releases page if that fails)"
+            f"{_updates_target['tooltip']} (opens the Releases page if that fails)"
         )
         _set_accessible(
             self.updates_btn,
@@ -577,6 +634,35 @@ class WinApp:
         self.updates_btn.clicked.connect(self._on_open_updates)
         fb_row.addWidget(self.updates_btn)
         fb_row.addStretch(1)
+
+        self.help_btn = QtWidgets.QPushButton("&Help")
+        self.help_btn.setToolTip(
+            "Tutorial, FAQ, keyboard shortcuts, changelog, documentation, and About"
+        )
+        _set_accessible(
+            self.help_btn,
+            name="Help",
+            description="Open help: tutorial, FAQ, shortcuts, changelog, documentation, about",
+        )
+        help_menu = QtWidgets.QMenu(self.help_btn)
+        for label, attr, callback in (
+            ("Tutorial…", "help_tutorial_btn", self._on_show_tutorial),
+            ("FAQ…", "help_faq_btn", self._on_show_faq),
+            (
+                "Keyboard shortcuts…",
+                "help_shortcuts_btn",
+                self._on_show_shortcuts,
+            ),
+            ("Changelog…", "help_changelog_btn", self._on_show_changelog),
+            ("Documentation", "help_docs_btn", self._on_open_docs),
+            ("About Focus Guard…", "help_about_btn", self._on_about),
+        ):
+            action = help_menu.addAction(label)
+            action.triggered.connect(callback)
+            setattr(self, attr, action)
+        self.help_btn.setMenu(help_menu)
+        self.help_menu = help_menu
+        fb_row.addWidget(self.help_btn)
 
         self.settings_btn = QtWidgets.QPushButton("&Settings")
         self.settings_btn.setToolTip(
@@ -627,7 +713,7 @@ class WinApp:
 
         delay_row = QtWidgets.QHBoxLayout()
         delay_row.setSpacing(8)
-        grace_lbl = QtWidgets.QLabel("Nudge &delay:")
+        grace_lbl = QtWidgets.QLabel("Alert &delay:")
         self.grace_combo = QtWidgets.QComboBox()
         self._grace_values = [float(sec) for sec in GRACE_CHOICES]
         if not any(
@@ -662,6 +748,21 @@ class WinApp:
         )
         self.show_hint_btn.clicked.connect(self._on_show_hint)
         pop_layout.addWidget(self.show_hint_btn)
+        self.show_tutorial_btn = QtWidgets.QPushButton("Show tutorial")
+        self.show_tutorial_btn.setToolTip("Open the Focus Guard tutorial again")
+        _set_accessible(
+            self.show_tutorial_btn,
+            name="Show tutorial",
+            description="Open the Focus Guard tutorial again",
+        )
+        self.show_tutorial_btn.clicked.connect(self._on_show_tutorial)
+        pop_layout.addWidget(self.show_tutorial_btn)
+        self.help_hint_label = QtWidgets.QLabel(
+            "Tutorial, FAQ, shortcuts, Changelog, Documentation, and About are under Help."
+        )
+        self.help_hint_label.setWordWrap(True)
+        self.help_hint_label.setObjectName("fgMeta")
+        pop_layout.addWidget(self.help_hint_label)
 
         settings_action = QtWidgets.QWidgetAction(settings_menu)
         settings_action.setDefaultWidget(settings_container)
@@ -749,7 +850,7 @@ class WinApp:
             self.clear_btn,
             description="Clear the displayed activity log without resetting drift state",
         )
-        self.clear_btn.clicked.connect(self._clear_history)
+        self.clear_btn.clicked.connect(self._clear_activity_log)
         clear_row.addWidget(self.clear_btn)
         act_layout.addLayout(clear_row)
 
@@ -793,6 +894,7 @@ class WinApp:
             ("Ctrl+M", self._accel_toggle_compact),
             ("Ctrl+Shift+N", self._accel_focus_nudge),
             ("Escape", self._accel_escape),
+            ("F1", self._accel_show_tutorial),
         ):
             sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self.win)
             sc.activated.connect(cb)
@@ -817,8 +919,9 @@ class WinApp:
         ).start()
 
         if start_minimized and self._tray is not None:
-            self.feedback.setText(
-                "Minimized to tray — Focus Guard is still monitoring"
+            self._set_feedback(
+                "Minimized to tray — Focus Guard is still monitoring",
+                FEEDBACK_INFO,
             )
         else:
             self.win.show()
@@ -984,7 +1087,10 @@ class WinApp:
 
     def _hide_to_tray(self):
         self.win.hide()
-        self.feedback.setText("Minimized to tray — Focus Guard is still monitoring")
+        self._set_feedback(
+            "Minimized to tray — Focus Guard is still monitoring",
+            FEEDBACK_INFO,
+        )
         self._update_tray_labels()
 
     def _show_window(self):
@@ -1059,6 +1165,9 @@ class WinApp:
             return bool(focus_card())
         return False
 
+    def _accel_show_tutorial(self):
+        self._on_show_tutorial()
+
     def _accel_escape(self):
         if self._goal_dirty:
             self.task_entry.setText(self._active_task_text)
@@ -1093,7 +1202,7 @@ class WinApp:
         persisted = self._persist_setting("first_run_hint_dismissed", False)
         self._sync_hint_visibility()
         if persisted:
-            self.feedback.setText("First-run tips shown")
+            self._set_feedback("First-run tips shown", FEEDBACK_SUCCESS)
 
     def _maybe_warn_persist_error(self, now_mono):
         """Throttled feedback when state/log persistence fails mid-session."""
@@ -1104,8 +1213,9 @@ class WinApp:
         if last is not None and (float(now_mono) - last) < PERSIST_WARNING_SEC:
             return False
         self._last_persist_warning_ts = float(now_mono)
-        self.feedback.setText(
-            "Couldn't save Focus Guard data — monitoring continues"
+        self._set_feedback(
+            "Couldn't save Focus Guard data — monitoring continues",
+            FEEDBACK_WARNING,
         )
         return True
 
@@ -1223,7 +1333,7 @@ class WinApp:
         self.flag_btn.setEnabled(has_app)
 
     def _set_title_state(self, state_label):
-        title = f"Focus Guard — {state_label}"
+        title = f"Focus Guard {diagnostics.app_version()} — {state_label}"
         if title != self._last_title:
             self._last_title = title
             self.win.setWindowTitle(title)
@@ -1399,7 +1509,9 @@ class WinApp:
                 self.pause_btn.setText("&Pause monitoring")
             self._last_eval_ts = None
             self.snooze_btn.setText(self._break_btn_label())
-            self.feedback.setText("Break ended — monitoring resumed")
+            self._set_feedback(
+                "Break ended — monitoring resumed", FEEDBACK_SUCCESS
+            )
             self._apply_visual_state(
                 hero_text="ON TASK",
                 why_text="Break ended — monitoring resumed",
@@ -1420,8 +1532,9 @@ class WinApp:
                 self.pause_btn.setText("&Pause monitoring")
             self._last_eval_ts = None
             self.snooze_btn.setText("End &Break")
-            self.feedback.setText(
-                f"Break started ({mins}m) — monitoring will auto-resume"
+            self._set_feedback(
+                f"Break started ({mins}m) — monitoring will auto-resume",
+                FEEDBACK_SUCCESS,
             )
             self._apply_visual_state(
                 hero_text=f"SNOOZED ({mins}m 00s)",
@@ -1445,8 +1558,50 @@ class WinApp:
             return False
         return True
 
+    def _set_feedback(self, text, kind=FEEDBACK_INFO, transient=False):
+        """Set the single feedback line with a severity style (not color-only)."""
+        self.feedback.setText(text or "")
+        try:
+            self.feedback.setProperty("fgFeedback", kind if text else "")
+            style = self.feedback.style()
+            if style is not None:
+                style.unpolish(self.feedback)
+                style.polish(self.feedback)
+            label = {
+                FEEDBACK_ERROR: "Error",
+                FEEDBACK_WARNING: "Warning",
+                FEEDBACK_SUCCESS: "Success",
+            }.get(kind, "Information")
+            _set_accessible(
+                self.feedback,
+                description=f"{label}: {text}" if text else "Status message",
+            )
+        except Exception:
+            pass
+        timer = getattr(self, "_feedback_timer", None)
+        if timer is not None:
+            timer.stop()
+        if text and (transient or kind == FEEDBACK_SUCCESS):
+            token = object()
+            self._feedback_token = token
+            if timer is None:
+                timer = QtCore.QTimer(self.win)
+                timer.setSingleShot(True)
+                timer.timeout.connect(self._clear_feedback_if_current)
+                self._feedback_timer = timer
+            timer.start(max(1, int(FEEDBACK_TRANSIENT_SEC * 1000)))
+
+    def _clear_feedback_if_current(self):
+        if getattr(self, "_feedback_token", None) is not None:
+            self._feedback_token = None
+            self._set_feedback("")
+
+    def _clear_feedback(self):
+        self._feedback_token = None
+        self._set_feedback("")
+
     def _warn_settings_not_saved(self):
-        self.feedback.setText(SETTINGS_SAVE_WARNING)
+        self._set_feedback(SETTINGS_SAVE_WARNING, FEEDBACK_WARNING)
 
     def _on_notify_toggled(self, checked):
         self.notify_enabled = bool(checked)
@@ -1470,25 +1625,32 @@ class WinApp:
         self.grace_sec = sec
         self.monitor.set_grace(sec)
         if self._persist_setting("grace_sec", sec):
-            self.feedback.setText(f"Alert delay set to {sec:g}s")
+            self._set_feedback(
+                f"Alert delay set to {sec:g}s", FEEDBACK_SUCCESS
+            )
 
-    def _clear_history(self):
+    def _clear_activity_log(self):
         self.items.clear()
         self._last_log_key = None
         self.text.clear()
+        self._set_feedback(
+            "Activity log cleared (totals and drift state unchanged)",
+            FEEDBACK_SUCCESS,
+        )
 
     def _sync_goal_dirty_state(self):
         dirty = self.task_entry.text().strip() != self._active_task_text.strip()
         self._goal_dirty = dirty
         if dirty:
             self.apply_btn.setText("Set &Goal *")
-            self.feedback.setText(
-                "Unapplied goal edit — press Enter or click Set Goal to apply"
+            self._set_feedback(
+                "Unapplied goal edit — press Enter or click Set Goal to apply",
+                FEEDBACK_WARNING,
             )
         else:
             self.apply_btn.setText("Set &Goal")
             if self.feedback.text().startswith("Unapplied goal edit"):
-                self.feedback.setText("")
+                self._set_feedback("")
 
     def _update_preset_state(self):
         """Highlight the preset matching the current applied goal, if any."""
@@ -1522,12 +1684,12 @@ class WinApp:
     def _apply_task(self):
         text = self.task_entry.text().strip()
         if text == self.task_keywords:
-            self.feedback.setText(f"Goal unchanged: {text}")
+            self._set_feedback(f"Goal unchanged: {text}", FEEDBACK_INFO)
             return
         try:
             self.monitor.set_task(text)
         except ValueError:
-            self.feedback.setText("Enter at least one keyword")
+            self._set_feedback("Enter at least one keyword", FEEDBACK_ERROR)
             return
         self._active_task_text = text
         persisted = self._persist_setting("task", self.task_keywords)
@@ -1569,7 +1731,7 @@ class WinApp:
                 show_grace=False,
             )
         if persisted:
-            self.feedback.setText(f"Task updated: {text}")
+            self._set_feedback(f"Task updated: {text}", FEEDBACK_SUCCESS)
         else:
             self._warn_settings_not_saved()
         self._update_app_buttons()
@@ -1580,67 +1742,358 @@ class WinApp:
             return
         blocker = self._current_keyword_blocker()
         if blocker:
-            self.feedback.setText(
+            self._set_feedback(
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
                 "override it. Use Manage rules to trust the keyword or "
-                "change your goal."
+                "change your goal.",
+                FEEDBACK_WARNING,
             )
             return
         app_name = app_arg.strip() if isinstance(app_arg, str) and app_arg.strip() else self._current_app_name()
         if not app_name:
-            self.feedback.setText("No active app to trust")
+            self._set_feedback("No active app to trust", FEEDBACK_ERROR)
             return
         try:
             self.rules.remove_rule("flagged_apps", app_name)
             self.rules.trust_app(app_name)
         except OSError as exc:
-            self.feedback.setText(f"Couldn't save rules — {exc}")
+            self._set_feedback(
+                f"Couldn't save rules — {exc}", FEEDBACK_ERROR
+            )
             self._update_app_buttons()
             return
-        self.feedback.setText(f"Trusted app '{app_name}'")
+        self._set_feedback(f"Trusted app '{app_name}'", FEEDBACK_SUCCESS)
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
 
     def _on_flag_app(self):
         app_name = self._current_app_name()
         if not app_name:
-            self.feedback.setText("No active app to flag")
+            self._set_feedback("No active app to flag", FEEDBACK_ERROR)
             return
         try:
             self.rules.remove_rule("trusted_apps", app_name)
             self.rules.flag_app(app_name)
         except OSError as exc:
-            self.feedback.setText(f"Couldn't save rules — {exc}")
+            self._set_feedback(
+                f"Couldn't save rules — {exc}", FEEDBACK_ERROR
+            )
             self._update_app_buttons()
             return
-        self.feedback.setText(f"Flagged app '{app_name}' as distraction")
+        self._set_feedback(
+            f"Flagged app '{app_name}' as distraction", FEEDBACK_SUCCESS
+        )
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=False)
 
     # -- Dialogs ------------------------------------------------------
     def _on_open_updates(self, *_args):
-        if is_portable_windows_build():
-            primary_url = WINDOWS_PORTABLE_URL
-            primary_text = (
-                "Downloading the latest portable ZIP in your browser — extract "
-                "it over your Focus Guard folder to update"
-            )
-        else:
-            primary_url = WINDOWS_INSTALLER_URL
-            primary_text = (
-                "Downloading the latest installer in your browser — run it to update"
-            )
+        target = resolve_updates_target(
+            "win32",
+            portable=is_portable_windows_build(),
+            debian_family=False,
+        )
+        primary_url = target["url"]
         opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl(primary_url))
         if opened:
-            self.feedback.setText(primary_text)
+            self._set_feedback(target["feedback"], FEEDBACK_INFO)
             return True
         fallback = QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL))
         if fallback:
-            self.feedback.setText(
-                "Opened the GitHub Releases page to download the latest version"
+            self._set_feedback(
+                "Opened the GitHub Releases page to download the latest version",
+                FEEDBACK_INFO,
             )
             return True
-        self.feedback.setText(f"Could not open browser — visit {RELEASES_URL}")
+        self._set_feedback(
+            f"Could not open browser — visit {RELEASES_URL}", FEEDBACK_ERROR
+        )
+        return False
+
+    def _open_external_url(self, url):
+        try:
+            opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+        except Exception:
+            opened = False
+        if opened:
+            return True
+        self._set_feedback(
+            f"Could not open browser — visit {url}", FEEDBACK_ERROR
+        )
+        return False
+
+    def _copy_text(self, text):
+        try:
+            clipboard = QtWidgets.QApplication.clipboard()
+            clipboard.setText(text)
+            return True
+        except Exception:
+            return False
+
+    def _open_data_folder(self):
+        path = diagnostics.data_dir()
+        try:
+            opened = QtGui.QDesktopServices.openUrl(
+                QtCore.QUrl.fromLocalFile(path)
+            )
+        except Exception:
+            opened = False
+        if opened:
+            self._set_feedback("Opened Focus Guard data folder", FEEDBACK_INFO)
+            return True
+        self._set_feedback(
+            f"Could not open data folder — {path}", FEEDBACK_ERROR
+        )
+        return False
+
+    def _on_open_docs(self, *_args):
+        self._open_external_url(help_content.HELP_URLS["docs"])
+        return False
+
+    def _on_show_changelog(self, *_args):
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("Changelog")
+        dialog.setModal(True)
+        dialog.resize(580, 460)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(8)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(content)
+        box.setSpacing(8)
+        for release in changelog.CHANGELOG_ENTRIES:
+            heading_text = (
+                f"Version {release.version} — {release.date}"
+                if release.version != "Unreleased"
+                else "Unreleased — in development"
+            )
+            heading = QtWidgets.QLabel(heading_text)
+            heading.setObjectName("fgHintTitle")
+            heading.setWordWrap(True)
+            _set_accessible(
+                heading, name=f"Focus Guard {release.version} release notes"
+            )
+            box.addWidget(heading)
+            for bullet in release.highlights:
+                lbl = QtWidgets.QLabel(f"• {bullet}")
+                lbl.setWordWrap(True)
+                lbl.setTextInteractionFlags(
+                    QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+                )
+                box.addWidget(lbl)
+        box.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+        dialog.exec()
+        return False
+
+    def _on_show_faq(self, *_args):
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("FAQ — Focus Guard")
+        dialog.setModal(True)
+        dialog.resize(580, 460)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(8)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QtWidgets.QWidget()
+        box = QtWidgets.QVBoxLayout(content)
+        box.setSpacing(8)
+        for item in help_content.FAQ_ITEMS:
+            q = QtWidgets.QLabel(item.question)
+            q.setObjectName("fgHintTitle")
+            q.setWordWrap(True)
+            _set_accessible(q, name="FAQ question")
+            box.addWidget(q)
+            a = QtWidgets.QLabel(item.answer)
+            a.setWordWrap(True)
+            a.setTextInteractionFlags(
+                QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            box.addWidget(a)
+        box.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+        dialog.exec()
+        return False
+
+    def _on_show_shortcuts(self, *_args):
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("Keyboard shortcuts")
+        dialog.setModal(True)
+        dialog.resize(500, 400)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(6)
+        for shortcut in help_content.SHORTCUTS:
+            row = QtWidgets.QHBoxLayout()
+            keys = QtWidgets.QLabel(shortcut.keys)
+            keys.setObjectName("fgMono")
+            action = QtWidgets.QLabel(shortcut.action)
+            action.setWordWrap(True)
+            action.setTextInteractionFlags(
+                QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            row.addWidget(keys)
+            row.addWidget(action, 1)
+            layout.addLayout(row)
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+        dialog.exec()
+        return False
+
+    def _on_about(self, *_args):
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("About Focus Guard")
+        dialog.setModal(True)
+        dialog.resize(500, 380)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(8)
+        name = QtWidgets.QLabel(help_content.APP_DISPLAY_NAME)
+        name.setObjectName("fgHintTitle")
+        layout.addWidget(name)
+        version = QtWidgets.QLabel(f"Version {diagnostics.app_version()}")
+        version.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        _set_accessible(version, name="Focus Guard version")
+        layout.addWidget(version)
+        offline = QtWidgets.QLabel("Offline · no telemetry")
+        layout.addWidget(offline)
+        layout.addWidget(QtWidgets.QLabel(help_content.LICENSE_LABEL))
+        path_label = QtWidgets.QLabel(
+            f"Data folder: {diagnostics.data_dir()}"
+        )
+        path_label.setWordWrap(True)
+        path_label.setObjectName("fgMeta")
+        path_label.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(path_label)
+        for label, callback in (
+            ("Changelog…", self._on_show_changelog),
+            ("Documentation", self._on_open_docs),
+            (
+                help_content.ISSUES_LABEL,
+                lambda: self._open_external_url(help_content.ISSUES_URL),
+            ),
+            (
+                help_content.REPO_LABEL,
+                lambda: self._open_external_url(help_content.REPO_URL),
+            ),
+            ("Open data folder", self._open_data_folder),
+        ):
+            btn = QtWidgets.QPushButton(label)
+            _set_accessible(btn, name=label)
+            btn.clicked.connect(callback)
+            layout.addWidget(btn)
+        copy_btn = QtWidgets.QPushButton("Copy diagnostics")
+        _set_accessible(copy_btn, name="Copy diagnostics")
+
+        def on_copy():
+            if self._copy_text(diagnostics.build_diagnostics(ui="Qt")):
+                self._set_feedback("Copied diagnostics", FEEDBACK_SUCCESS)
+            else:
+                self._set_feedback(
+                    "Could not copy diagnostics to clipboard", FEEDBACK_ERROR
+                )
+
+        copy_btn.clicked.connect(on_copy)
+        layout.addWidget(copy_btn)
+        close_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Close
+        )
+        close_box.rejected.connect(dialog.reject)
+        layout.addWidget(close_box)
+        dialog.exec()
+        return False
+
+    def _on_show_tutorial(self, *_args):
+        pages = help_content.TUTORIAL_PAGES
+        if not pages:
+            return False
+        dialog = QtWidgets.QDialog(self.win)
+        dialog.setWindowTitle("Tutorial — How Focus Guard works")
+        dialog.setModal(True)
+        dialog.resize(580, 400)
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(8)
+        counter = QtWidgets.QLabel(f"1 of {len(pages)}")
+        counter.setObjectName("fgMeta")
+        title = QtWidgets.QLabel(pages[0].title)
+        title.setObjectName("fgHintTitle")
+        title.setWordWrap(True)
+        body = QtWidgets.QLabel(pages[0].body)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        _set_accessible(counter, name="Tutorial page")
+        _set_accessible(title, name="Tutorial page title")
+        _set_accessible(body, name="Tutorial page content")
+        layout.addWidget(counter)
+        layout.addWidget(title)
+        layout.addWidget(body, 1)
+        buttons = QtWidgets.QHBoxLayout()
+        skip_btn = QtWidgets.QPushButton("Skip")
+        back_btn = QtWidgets.QPushButton("Back")
+        next_btn = QtWidgets.QPushButton("Next")
+        buttons.addWidget(skip_btn)
+        buttons.addStretch(1)
+        buttons.addWidget(back_btn)
+        buttons.addWidget(next_btn)
+        layout.addLayout(buttons)
+        self._tutorial_dialog = dialog
+        self._tutorial_page = 0
+        self._tutorial_widgets = (dialog, counter, title, body, back_btn, next_btn)
+
+        def finish(mark=True):
+            if mark:
+                self._persist_setting(
+                    "tutorial_completed_version", help_content.TUTORIAL_VERSION
+                )
+            self._tutorial_dialog = None
+            dialog.accept()
+
+        def render():
+            index = self._tutorial_page
+            page = pages[index]
+            counter.setText(f"{index + 1} of {len(pages)}")
+            title.setText(page.title)
+            body.setText(page.body)
+            back_btn.setEnabled(index > 0)
+            next_btn.setText("Finish" if index == len(pages) - 1 else "Next")
+
+        def on_back():
+            self._tutorial_page = max(0, self._tutorial_page - 1)
+            render()
+
+        def on_next():
+            if self._tutorial_page >= len(pages) - 1:
+                finish()
+                return
+            self._tutorial_page += 1
+            render()
+
+        back_btn.clicked.connect(on_back)
+        next_btn.clicked.connect(on_next)
+        skip_btn.clicked.connect(lambda: finish(mark=True))
+        render()
+        dialog.exec()
+        self._tutorial_dialog = None
         return False
 
     def _on_manage_rules(self):
@@ -1678,7 +2131,15 @@ class WinApp:
 
         def set_status(message):
             status_label.setText(message)
-            self.feedback.setText(message)
+            kind = FEEDBACK_INFO
+            lower = str(message).lower()
+            if "couldn't" in lower or "error" in lower or "failed" in lower:
+                kind = FEEDBACK_ERROR
+            elif "enter" in lower or "choose" in lower:
+                kind = FEEDBACK_WARNING
+            elif lower.startswith(("added", "removed")):
+                kind = FEEDBACK_SUCCESS
+            self._set_feedback(message, kind)
 
         def all_entries():
             all_rules = self.rules.list_rules()
@@ -1877,43 +2338,68 @@ class WinApp:
         records = summary.read_log_records(log_file=self.monitor._log_file)
         day_rep = summary.summarize(records, days=1)
         week_rep = summary.summarize(records, days=7)
+        sections = summary.summary_display_sections(day_rep, week_rep)
 
         dialog = QtWidgets.QDialog(self.win)
         dialog.setWindowTitle("Focus Summary")
         dialog.setModal(True)
-        dialog.resize(480, 340)
-
+        dialog.resize(520, 440)
         layout = QtWidgets.QVBoxLayout(dialog)
         layout.setSpacing(10)
+
+        copy_btn = QtWidgets.QPushButton("Copy summary")
+        _set_accessible(copy_btn, name="Copy summary")
+
+        def on_copy():
+            if self._copy_text(summary.summary_copy_text(day_rep, week_rep)):
+                self._set_feedback("Copied focus summary", FEEDBACK_SUCCESS)
+            else:
+                self._set_feedback(
+                    "Could not copy summary to clipboard", FEEDBACK_ERROR
+                )
+
+        copy_btn.clicked.connect(on_copy)
+        layout.addWidget(copy_btn)
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         content = QtWidgets.QWidget()
         content_layout = QtWidgets.QVBoxLayout(content)
         content_layout.setSpacing(10)
-
-        mono = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
-        for text in (
-            summary.format_summary(day_rep),
-            summary.format_summary(week_rep),
-        ):
-            lbl = QtWidgets.QLabel(text)
-            lbl.setFont(mono)
-            lbl.setWordWrap(True)
-            lbl.setTextInteractionFlags(
-                QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
-            )
-            content_layout.addWidget(lbl)
+        for section_title, rows in sections:
+            heading = QtWidgets.QLabel(section_title)
+            heading.setObjectName("fgHintTitle")
+            _set_accessible(heading, name=f"{section_title} summary")
+            content_layout.addWidget(heading)
+            if not rows:
+                empty = QtWidgets.QLabel(
+                    "No activity recorded yet — Focus Guard logs while it monitors."
+                )
+                empty.setWordWrap(True)
+                empty.setObjectName("fgMeta")
+                empty.setTextInteractionFlags(
+                    QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+                )
+                content_layout.addWidget(empty)
+                continue
+            for label_text, value_text in rows:
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(QtWidgets.QLabel(label_text))
+                row.addStretch(1)
+                val = QtWidgets.QLabel(value_text)
+                val.setTextInteractionFlags(
+                    QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+                )
+                row.addWidget(val)
+                content_layout.addLayout(row)
         content_layout.addStretch(1)
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
-
         close_box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Close
         )
         close_box.rejected.connect(dialog.reject)
         layout.addWidget(close_box)
-
         dialog.exec()
 
     # -- Background workers -------------------------------------------
@@ -1950,7 +2436,7 @@ class WinApp:
     @QtCore.Slot(str)
     def _on_alert_error(self, message):
         if not self._stopped:
-            self.feedback.setText(message)
+            self._set_feedback(message, FEEDBACK_WARNING)
 
     def _alert_loop(self):
         while True:
@@ -2192,7 +2678,9 @@ class WinApp:
         self._maybe_warn_persist_error(now_mono)
         if outcome.get("snooze_resumed"):
             self.snooze_btn.setText(self._break_btn_label())
-            self.feedback.setText("Break ended — monitoring resumed")
+            self._set_feedback(
+                "Break ended — monitoring resumed", FEEDBACK_SUCCESS
+            )
             if self.notify_enabled:
                 try:
                     self._alert_q.put_nowait(

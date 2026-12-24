@@ -223,6 +223,68 @@ def _format_duration(seconds: float) -> str:
     return f"{secs}s"
 
 
+def _format_duration_sec(sec: float) -> str:
+    if not _is_numeric(sec):
+        return "0s"
+    sec = max(0, int(round(float(sec))))
+    hours, rem = divmod(sec, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+def summary_rows(report: dict) -> list[tuple[str, str]]:
+    """Return ordered (label, value) rows for a report, or [] when empty."""
+    if not isinstance(report, dict) or not report.get("samples", 0):
+        return []
+    focus_pct = report.get("focus_pct")
+    if not _is_numeric(focus_pct):
+        focus_pct = 0.0
+    top_distractions = report.get("top_distractions") or []
+    top_secs = report.get("top_distraction_secs") or {}
+    parts = []
+    for label, count in top_distractions:
+        if label in top_secs and _is_numeric(top_secs[label]):
+            parts.append(f"{label} ({_format_duration_sec(top_secs[label])})")
+        else:
+            parts.append(f"{label} ({count})")
+    rows = [
+        ("Focus rate", f"{focus_pct:.1f}%"),
+        ("Focused time", _format_duration_sec(report.get("focused_sec", 0.0))),
+        ("Off-task time", _format_duration_sec(report.get("off_task_sec", 0.0))),
+        (
+            "Longest streak",
+            _format_duration_sec(report.get("longest_streak_sec", 0.0)),
+        ),
+        ("Alerts", str(report.get("alerts", 0))),
+        ("Top distractions", ", ".join(parts) if parts else "(none)"),
+    ]
+    return rows
+
+
+def summary_display_sections(day_report: dict, week_report: dict):
+    """Return [("Today", rows), ("Last 7 days", rows)] for the summary dialog."""
+    return [
+        ("Today", summary_rows(day_report)),
+        ("Last 7 days", summary_rows(week_report)),
+    ]
+
+
+def summary_copy_text(day_report: dict, week_report: dict) -> str:
+    """Plain-text summary for both periods (for the Copy summary button)."""
+    blocks = []
+    for title, report, days in (
+        ("Today", day_report, 1),
+        ("Last 7 days", week_report, 7),
+    ):
+        block = format_summary(report, days=days)
+        blocks.append(f"{title}\n{block}")
+    return "\n\n".join(blocks)
+
+
 def format_summary(report: dict, days=None) -> str:
     """Format a summary *report* dict into a plain-English multi-line string."""
     samples = report.get("samples", 0)

@@ -2,6 +2,25 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Version visibility**: window title now includes the version (`Focus Guard 0.4.1 — Ready` / `focus-guard 0.4.1 — Ready`) and the hero card shows a selectable `v0.4.1` chip; version always comes from `focus_guard.__version__`.
+- **Help menu in both GUIs**: **Help** (secondary bar) with **Tutorial…**, **FAQ…**, **Keyboard shortcuts…**, **Changelog…**, **Documentation**, and **About Focus Guard…**. Settings also has **Show tutorial** and a Help-location hint.
+- **Tutorial (6 pages, never auto-opens)**: Set your goal, Read the status card, When you drift, Pause/break/idle, Summary/rules/log, Tray/quitting/data. Back/Next/Finish/Skip; Skip/Finish persist `tutorial_completed_version` in `settings.json`; `Esc` closes without marking complete. First-run **Three things to know** card now has **Take the tour** and the line `Find Tutorial, FAQ, and shortcuts under Help.`; `F1` opens the tutorial; Help → Tutorial and Settings → Show tutorial re-open it.
+- **Offline FAQ dialog**: 10 Q&As (drift, Trust disabled, pause vs break, tray/quit, internet/privacy, data folder, Wayland, updating, alert settings, finding help again).
+- **Keyboard shortcuts dialog**: lists Enter, Esc, Ctrl+L/P/B/M/Shift+N/Q, F1 from shared `help_content.SHORTCUTS` (Qt adds an F1 shortcut matching GTK).
+- **In-app Changelog dialog**: embedded release history (Unreleased plus 0.4.1, 0.4.0, 0.3.1, 0.2.0, 0.1.0) in `focus_guard/changelog.py`; accessible from Help → Changelog and About. Works offline.
+- **About Focus Guard dialog**: name, selectable version, `Offline · no telemetry`, MIT License, data folder path, **Copy diagnostics** (version/platform/UI/data path only — never titles, rules, or logs), **Open data folder**, Changelog, Documentation, Report an issue, GitHub repository links.
+- **Feedback severity styling**: feedback line shows info/success/warning/error styles (`fg-feedback-*`), accessible description names severity (not color-only), transient success/info messages auto-clear after 5 s, errors/warnings persist, timers cleaned on shutdown.
+- **Focused summary dialog**: Today and Last 7 days as labelled metric rows (Focus rate, Focused time, Off-task time, Longest streak, Alerts, Top distractions), **Copy summary**, friendly empty state; shared helpers in `summary.py` (`summary_rows`, `summary_display_sections`, `summary_copy_text`).
+
+### Changed
+- **Clear label alignment**: `Nudge delay:` → **Alert delay**; `Daily summary…` → **Focus summary…**; `Clear history` → **Clear activity log** (feedback now `Activity log cleared (totals and drift state unchanged)`); related tooltips/accessible descriptions updated.
+- **Updates tooltip/description** now match the resolved platform/install target (installer / portable ZIP / `.deb` / Releases page) via `session.resolve_updates_target()`.
+- **New pure modules**: `focus_guard/help_content.py` (tutorial/FAQ/shortcuts/URLs), `focus_guard/diagnostics.py` (redacted diagnostics), `focus_guard/changelog.py` (embedded release notes); GUI routing uses them.
+- **Docs**: added `docs/decisions.md` decision log; README/AGENTS updated for Help/Tutorial/FAQ/Changelog; landing-page footer links; no network imports added.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

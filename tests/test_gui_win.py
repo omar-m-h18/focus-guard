@@ -116,7 +116,7 @@ class TestWinApp(unittest.TestCase):
     def test_creation_and_main_validation(self):
         app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
         self.assertEqual(app.task_keywords, "python coding")
-        self.assertEqual(app.win.windowTitle(), "Focus Guard — Ready")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Ready")
         self.assertEqual(app.hero_state.text(), "READY")
         self.assertEqual(app.apply_btn.text(), "Set &Goal")
         self.assertEqual(app.pause_btn.text(), "&Pause monitoring")
@@ -586,7 +586,7 @@ class TestWinApp(unittest.TestCase):
         self.assertTrue(app._paused)
         self.assertEqual(app.pause_btn.text(), "&Resume monitoring")
         self.assertEqual(app.hero_state.text(), "PAUSED")
-        self.assertEqual(app.win.windowTitle(), "Focus Guard — Paused")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Paused")
 
         app.pause_btn.setChecked(False)
         self.assertFalse(app._paused)
@@ -600,7 +600,7 @@ class TestWinApp(unittest.TestCase):
         self.assertGreater(app.monitor.snooze_remaining(), 0.0)
         self.assertEqual(app.snooze_btn.text(), "End &Break")
         self.assertTrue(app.hero_state.text().startswith("SNOOZED"))
-        self.assertEqual(app.win.windowTitle(), "Focus Guard — Snoozed")
+        self.assertEqual(app.win.windowTitle(), "Focus Guard 0.4.1 — Snoozed")
 
         # Pause during snooze, then unpause -> stays snoozed
         app.pause_btn.setChecked(True)
@@ -1590,7 +1590,7 @@ class TestWinApp(unittest.TestCase):
         }
         goal_lbl = labels["&What are you working on:"]
         self.assertIs(goal_lbl.buddy(), app.task_entry)
-        grace_lbl = labels["Nudge &delay:"]
+        grace_lbl = labels["Alert &delay:"]
         self.assertIs(grace_lbl.buddy(), app.grace_combo)
 
         app.task_entry.setText("rust cargo")
@@ -1667,6 +1667,162 @@ class TestWinApp(unittest.TestCase):
         app._accel_escape()
         self.qt_app.processEvents()
         self.assertFalse(app.win.isVisible())
+
+
+    def test_version_chip_help_menu_and_first_run_tour(self):
+        settings_path = os.path.join(tempfile.mkdtemp(), "settings.json")
+        self.addCleanup(lambda: os.path.isdir(os.path.dirname(settings_path)) and __import__("shutil").rmtree(os.path.dirname(settings_path), ignore_errors=True))
+        app, _ = self._make_app(settings_path=settings_path)
+        self.assertEqual(app.version_label.text(), "v0.4.1")
+        self.assertTrue(
+            app.version_label.textInteractionFlags()
+            & QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.assertEqual(app.version_label.accessibleName(), "Focus Guard version")
+        self.assertEqual(app.help_btn.text(), "&Help")
+        actions = [a.text() for a in app.help_menu.actions()]
+        self.assertEqual(
+            actions,
+            [
+                "Tutorial…",
+                "FAQ…",
+                "Keyboard shortcuts…",
+                "Changelog…",
+                "Documentation",
+                "About Focus Guard…",
+            ],
+        )
+        self.assertEqual(app.hint_tour_btn.text(), "Take &the tour")
+        self.assertEqual(app.show_tutorial_btn.text(), "Show tutorial")
+        self.assertIn("under Help", app.help_hint_label.text())
+
+    def test_docs_and_about_dialogs_content_and_actions(self):
+        app, _ = self._make_app()
+        with mock.patch.object(
+            gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
+        ) as open_url:
+            app.help_docs_btn.trigger()
+        self.assertEqual(
+            open_url.call_args.args[0].toString(), gui_win.help_content.DOCS_URL
+        )
+
+        captured = {}
+
+        def fake_about_exec(dlg):
+            captured["title"] = dlg.windowTitle()
+            captured["labels"] = [lbl.text() for lbl in dlg.findChildren(QtWidgets.QLabel)]
+            buttons = dlg.findChildren(QtWidgets.QPushButton)
+            copy_btn = next(b for b in buttons if b.text() == "Copy diagnostics")
+            with mock.patch.object(app, "_copy_text", return_value=True) as copy_m:
+                copy_btn.click()
+            captured["copy"] = copy_m.call_args[0][0]
+            captured["feedback"] = app.feedback.text()
+            open_btn = next(b for b in buttons if b.text() == "Open data folder")
+            with mock.patch.object(
+                gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
+            ) as folder_open:
+                open_btn.click()
+            captured["folder_url"] = folder_open.call_args.args[0].toString()
+            return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_about_exec):
+            app._on_about()
+        self.assertEqual(captured["title"], "About Focus Guard")
+        joined = "\n".join(captured["labels"])
+        self.assertIn("Version 0.4.1", joined)
+        self.assertIn("Offline · no telemetry", joined)
+        self.assertIn("MIT License", joined)
+        self.assertIn("Focus Guard 0.4.1", captured["copy"])
+        self.assertNotIn("python terminal", captured["copy"])
+        self.assertIn("Copied diagnostics", captured["feedback"])
+        self.assertTrue(captured["folder_url"].startswith("file:"))
+
+    def test_changelog_faq_shortcuts_dialogs_render_content(self):
+        app, _ = self._make_app()
+        for title, callback, needles in (
+            (
+                "Changelog",
+                app._on_show_changelog,
+                ("Version 0.4.1", "Version 0.4.0", "Version 0.1.0"),
+            ),
+            (
+                "FAQ — Focus Guard",
+                app._on_show_faq,
+                ("Why is Trust this app disabled?",),
+            ),
+            (
+                "Keyboard shortcuts",
+                app._on_show_shortcuts,
+                ("Ctrl+P", "Ctrl+Shift+N", "F1"),
+            ),
+        ):
+            captured = {}
+
+            def fake_exec(dlg):
+                captured["title"] = dlg.windowTitle()
+                captured["text"] = "\n".join(
+                    lbl.text() for lbl in dlg.findChildren(QtWidgets.QLabel)
+                )
+                return int(QtWidgets.QDialog.DialogCode.Rejected)
+
+            with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_exec):
+                callback()
+            self.assertEqual(captured["title"], title)
+            for needle in needles:
+                self.assertIn(needle, captured["text"])
+
+    def test_tutorial_navigation_and_persistence_never_autopens(self):
+        settings_path = os.path.join(tempfile.mkdtemp(), "settings.json")
+        self.addCleanup(lambda: os.path.isdir(os.path.dirname(settings_path)) and __import__("shutil").rmtree(os.path.dirname(settings_path), ignore_errors=True))
+        app, _ = self._make_app(settings_path=settings_path)
+        seen = {}
+
+        def fake_exec(dlg):
+            seen["title"] = dlg.windowTitle()
+            labels = dlg.findChildren(QtWidgets.QLabel)
+            buttons = dlg.findChildren(QtWidgets.QPushButton)
+            next_btn = next(b for b in buttons if b.text() == "Next")
+            back_btn = next(b for b in buttons if b.text() == "Back")
+            skip_btn = next(b for b in buttons if b.text() == "Skip")
+            seen["page1"] = [l.text() for l in labels]
+            self.assertFalse(back_btn.isEnabled())
+            next_btn.click()
+            seen["page2"] = [l.text() for l in labels]
+            self.assertTrue(back_btn.isEnabled())
+            for _ in range(4):
+                next_btn.click()
+            seen["finish_label"] = next_btn.text()
+            next_btn.click()
+            seen["skip_enabled"] = skip_btn.isEnabled()
+            return int(QtWidgets.QDialog.DialogCode.Accepted)
+
+        with mock.patch.object(QtWidgets.QDialog, "exec", new=fake_exec):
+            app._on_show_tutorial()
+        self.assertEqual(seen["title"], "Tutorial — How Focus Guard works")
+        self.assertTrue(any("Set your goal" in t for t in seen["page1"]))
+        self.assertTrue(any("Read the status card" in t for t in seen["page2"]))
+        self.assertEqual(seen["finish_label"], "Finish")
+        with open(settings_path, encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        self.assertEqual(
+            loaded["tutorial_completed_version"],
+            gui_win.help_content.TUTORIAL_VERSION,
+        )
+        self.assertEqual(app._tutorial_dialog, None)
+
+    def test_feedback_severity_property_and_accessible_description(self):
+        app, _ = self._make_app()
+        app._set_feedback("Saved", gui_win.FEEDBACK_SUCCESS)
+        self.assertEqual(app.feedback.text(), "Saved")
+        self.assertEqual(app.feedback.property("fgFeedback"), "success")
+        self.assertIn("Success", app.feedback.accessibleDescription())
+        app._set_feedback("Could not save", gui_win.FEEDBACK_ERROR)
+        self.assertEqual(app.feedback.property("fgFeedback"), "error")
+        self.assertIn("Error", app.feedback.accessibleDescription())
+        self.assertIsNotNone(app._feedback_timer)
+        app._set_feedback("")
+        self.assertEqual(app.feedback.text(), "")
+        self.assertEqual(app.feedback.property("fgFeedback"), "")
 
 
 if __name__ == "__main__":

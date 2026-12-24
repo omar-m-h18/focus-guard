@@ -20,6 +20,7 @@ DEFAULTS = {
     "notify": True,
     "show_nudge_card": True,
     "first_run_hint_dismissed": False,
+    "tutorial_completed_version": 0,
     "locale": "en",
 }
 
@@ -58,6 +59,14 @@ def _validate_value(key, value):
         return int(value) if _valid_break_minutes(value) else None
     if key in _BOOL_KEYS:
         return value if isinstance(value, bool) else None
+    if key == "tutorial_completed_version":
+        return (
+            int(value)
+            if isinstance(value, int)
+            and not isinstance(value, bool)
+            and value >= 0
+            else None
+        )
     if key == "locale":
         return value.strip() if _valid_locale(value) else None
     return None

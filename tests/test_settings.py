@@ -31,6 +31,7 @@ class TestSettings(unittest.TestCase):
             "notify": False,
             "show_nudge_card": False,
             "first_run_hint_dismissed": True,
+            "tutorial_completed_version": 1,
             "locale": "ar",
         }
         settings.save_settings(data, self.path)
@@ -215,12 +216,29 @@ class TestSettings(unittest.TestCase):
                 "notify",
                 "show_nudge_card",
                 "first_run_hint_dismissed",
+                "tutorial_completed_version",
                 "locale",
             },
         )
         self.assertEqual(settings.DEFAULTS["task"], DEFAULT_TASK)
         self.assertEqual(settings.DEFAULTS["break_minutes"], 5)
         self.assertGreaterEqual(settings.DEFAULTS["grace_sec"], 0)
+
+    def test_tutorial_completed_version_validation(self):
+        self.assertEqual(settings.DEFAULTS["tutorial_completed_version"], 0)
+        self.assertEqual(
+            settings.load_settings(self.path)["tutorial_completed_version"], 0
+        )
+        for bad in (-1, True, "2", 1.5, None):
+            settings.save_settings({"tutorial_completed_version": bad}, self.path)
+            self.assertEqual(
+                settings.load_settings(self.path)["tutorial_completed_version"],
+                0,
+            )
+        settings.save_settings({"tutorial_completed_version": 1}, self.path)
+        self.assertEqual(
+            settings.load_settings(self.path)["tutorial_completed_version"], 1
+        )
 
 
 if __name__ == "__main__":

@@ -52,7 +52,9 @@ class TestIconLookup(unittest.TestCase):
             for path in (base, state):
                 with open(path, "w", encoding="utf-8") as fh:
                     fh.write("<svg/>")
-            with mock.patch.object(icons, "asset_dirs", return_value=[tmp]):
+            with mock.patch.object(icons, "asset_dirs", return_value=[tmp]), mock.patch.object(
+                icons, "_SYSTEM_ICON_DIR", os.path.join(tmp, "system-icons")
+            ):
                 self.assertEqual(icons.base_icon_path(), base)
                 self.assertEqual(
                     icons.state_icon_path("fg-strayed"), state

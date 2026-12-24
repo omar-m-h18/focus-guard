@@ -34,6 +34,12 @@ FIRST_RUN_HINT_LINES = (
     "When it says you drifted, the 'Why?' line explains exactly what matched.",
 )
 FIRST_RUN_HINT_DISMISS = "Got it"
+FIRST_RUN_HINT_FIND_HELP = "Find Tutorial, FAQ, and shortcuts under Help."
+FEEDBACK_INFO = "info"
+FEEDBACK_SUCCESS = "success"
+FEEDBACK_WARNING = "warning"
+FEEDBACK_ERROR = "error"
+FEEDBACK_TRANSIENT_SEC = 5.0
 
 
 def is_debian_family(os_release_path="/etc/os-release"):
@@ -62,6 +68,58 @@ def is_debian_family(os_release_path="/etc/os-release"):
     for token in values.get("ID_LIKE", "").split():
         tokens.add(token)
     return bool(tokens & {"debian", "ubuntu"})
+
+
+def resolve_updates_target(
+    platform_name, portable=False, debian_family=False
+):
+    """Return the browser target, tooltip and feedback for Updates."""
+    name = str(platform_name or "").lower()
+    if name.startswith("win"):
+        if portable:
+            return {
+                "url": WINDOWS_PORTABLE_URL,
+                "tooltip": "Download the latest portable ZIP in your browser",
+                "feedback": (
+                    "Downloading the latest portable ZIP in your browser — extract "
+                    "it over your Focus Guard folder to update"
+                ),
+                "fallback_url": RELEASES_URL,
+            }
+        return {
+            "url": WINDOWS_INSTALLER_URL,
+            "tooltip": "Download the latest Windows installer in your browser",
+            "feedback": (
+                "Downloading the latest installer in your browser — run it to update"
+            ),
+            "fallback_url": RELEASES_URL,
+        }
+    if name.startswith("linux"):
+        if debian_family:
+            return {
+                "url": LINUX_DEB_URL,
+                "tooltip": "Download the latest .deb in your browser",
+                "feedback": (
+                    "Downloading the latest .deb in your browser — install it "
+                    "with your package manager"
+                ),
+                "fallback_url": RELEASES_URL,
+            }
+        return {
+            "url": RELEASES_URL,
+            "tooltip": "Open the latest Releases page in your browser",
+            "feedback": (
+                "Opened the GitHub Releases page — choose the download for "
+                "your Linux distribution"
+            ),
+            "fallback_url": RELEASES_URL,
+        }
+    return {
+        "url": RELEASES_URL,
+        "tooltip": "Open the latest Releases page in your browser",
+        "feedback": "Opened the GitHub Releases page to download the latest version",
+        "fallback_url": RELEASES_URL,
+    }
 
 
 def normalize_grace_sec(value, default=DEFAULT_GRACE_SEC):
