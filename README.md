@@ -57,25 +57,25 @@ No account, no telemetry, no network code. Window titles, app names, rules, and 
 
 ## Install
 
-Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to the **Assets** section. Pick the file for your computer:
+Download the installer for your computer. These links always serve the newest release (the full [Releases page](https://github.com/omar-m-h18/focus-guard/releases/latest) also has versioned files, wheel, and source archive):
 
-| Your computer | Download from **Assets** |
+| Your computer | Direct download |
 |---|---|
-| Windows 10 or 11 | `FocusGuard-Setup-<version>.exe` (recommended) |
-| Ubuntu, Debian, or Mint | `focus-guard_<version>_all.deb` |
+| Windows 10 or 11 | [`FocusGuard-Setup.exe`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-Setup.exe) (recommended) |
+| Ubuntu, Debian, or Mint | [`focus-guard_amd64.deb`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_amd64.deb) |
 | Arch Linux / CachyOS | Build from `packaging/arch` (terminal, advanced) |
 | Other Linux distros | Use `install.sh` (terminal, advanced) |
 
 ### Windows 10 / 11 — easiest way
 
-1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
-2. Download **`FocusGuard-Setup-<version>.exe`** (the installer) and double-click it. No Python is needed.
-3. If Windows shows **“Windows protected your PC”**, click **More info**, then **Run anyway**. This warning appears because the app is not code-signed yet.
+1. Download **[`FocusGuard-Setup.exe`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-Setup.exe)** and double-click it. No Python is needed.
+2. If Windows shows **“Windows protected your PC”**, click **More info**, then **Run anyway**. This warning appears because the app is not code-signed yet.
+3. The same link always downloads the newest installer; running it updates an existing install in place — no uninstall needed.
 4. Follow the installer. **No administrator password is required.** You can leave the optional checkboxes unticked; they add a desktop shortcut, add the `focus-guard` command-line tool to your `PATH`, and start Focus Guard automatically (minimized in the system tray) when you sign in to Windows.
 5. Click **Finish** — Focus Guard opens automatically. Later, open it from the **Start Menu → Focus Guard** (or the desktop shortcut if you chose one). Look for the shield icon in the system tray.
 6. Enter what you are working on (or click **Coding**, **Writing**, **Studying**, or **Terminal**) and click **Set Goal**. Closing the window hides it to the system tray; use **Quit** in the tray menu (or `Ctrl+Q`) to stop it completely.
 
-**Portable version (no installation):** From the release **Assets**, download `FocusGuard-portable-win64.zip`, right-click it and choose **Extract All**, open the extracted `focus-guard` folder, and double-click **`focus-guard-gui.exe`**. This does not add Start Menu shortcuts, `PATH`, or auto-start — and your rules and logs still stay in `%LOCALAPPDATA%\focus-guard\`.
+**Portable version (no installation):** Download [`FocusGuard-portable-win64.zip`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-portable-win64.zip), right-click it and choose **Extract All**, open the extracted `focus-guard` folder, and double-click **`focus-guard-gui.exe`**. This does not add Start Menu shortcuts, `PATH`, or auto-start — and your rules and logs still stay in `%LOCALAPPDATA%\focus-guard\`.
 
 **Uninstall:** Open **Settings → Apps → Installed apps**, find **Focus Guard**, and click **Uninstall**. Your saved rules and logs remain in `%LOCALAPPDATA%\focus-guard\`; delete that folder if you also want them removed.
 
@@ -83,23 +83,22 @@ Open the [latest release page](https://github.com/omar-m-h18/focus-guard/release
 
 Focus Guard requires an **X11** desktop session (Wayland-native windows are not supported; on Wayland, startup exits with a plain-language message asking you to pick Xorg). To check on GNOME, open **Settings → About → Windowing System**; if it says Wayland, choose an **Xorg/X11** session from the login screen menu.
 
-1. Open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest) and scroll down to **Assets**.
-2. Download **`focus-guard_0.3.1_all.deb`**.
-3. Open your **Downloads** folder, right-click some empty space, and choose **Open in Terminal**.
-4. Run this command and enter your password if asked. `apt` automatically installs the GTK3 and X11 dependencies:
+1. Download **[`focus-guard_amd64.deb`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_amd64.deb)** (the link always serves the newest version).
+2. Open your **Downloads** folder, right-click some empty space, and choose **Open in Terminal**.
+3. Run this command and enter your password if asked. `apt` automatically installs the GTK3 and X11 dependencies:
 
 ```bash
-sudo apt install ./focus-guard_0.3.1_all.deb
+sudo apt install ./focus-guard_amd64.deb
 ```
 
-5. Launch **Focus Guard** from your app menu, or run `focus-guard-gui` (or `focus-guard`) in a terminal.
+4. Launch **Focus Guard** from your app menu, or run `focus-guard-gui` (or `focus-guard`) in a terminal.
 
 <details>
 <summary>Alternative: download and install with one terminal command</summary>
 
 ```bash
-curl -LO https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_0.3.1_all.deb
-sudo apt install ./focus-guard_0.3.1_all.deb
+curl -LO https://github.com/omar-m-h18/focus-guard/releases/latest/download/focus-guard_amd64.deb
+sudo apt install ./focus-guard_amd64.deb
 ```
 
 </details>
@@ -134,9 +133,9 @@ To remove later, run `./uninstall.sh` (also removes the autostart entry; preserv
 
 Your rules and logs are stored separately from the app, so they are kept when you update.
 
-- **Windows (installed):** Click **Updates** in Focus Guard (or open the [latest release page](https://github.com/omar-m-h18/focus-guard/releases/latest)) and scroll down to **Assets**. Download the newer `FocusGuard-Setup-<version>.exe` and run it — no need to uninstall the old version first. Focus Guard closes during the upgrade and reopens when it finishes.
-- **Windows (portable):** Download the newer `FocusGuard-portable-win64.zip` from **Assets**, extract it over (or instead of) the old folder, and launch `focus-guard-gui.exe`. Your rules and logs stay in `%LOCALAPPDATA%\focus-guard\`.
-- **Debian / Ubuntu / Mint:** Download the newer `focus-guard_<version>_all.deb` from **Assets**, then in your Downloads folder run `sudo apt install ./focus-guard_<version>_all.deb`. `apt` upgrades in place; reopen Focus Guard afterwards.
+- **Windows (installed):** Click **Updates** in Focus Guard — it opens the latest [FocusGuard-Setup.exe](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-Setup.exe) download in your browser. Run the downloaded installer to update in place; no need to uninstall the old version first. Focus Guard closes during the upgrade and reopens when it finishes.
+- **Windows (portable):** Download the newer [`FocusGuard-portable-win64.zip`](https://github.com/omar-m-h18/focus-guard/releases/latest/download/FocusGuard-portable-win64.zip), extract it over (or instead of) the old folder, and launch `focus-guard-gui.exe`. Your rules and logs stay in `%LOCALAPPDATA%\focus-guard\`.
+- **Debian / Ubuntu / Mint:** Click **Updates** in Focus Guard to download the latest `focus-guard_amd64.deb` in your browser (or download it directly), then in your Downloads folder run `sudo apt install ./focus-guard_amd64.deb`. `apt` upgrades in place; reopen Focus Guard afterwards.
 - **Arch / `install.sh`:** Pull the latest repository changes, then rebuild with `FOCUS_GUARD_LOCAL=1 makepkg -si` (Arch) or re-run `./install.sh` (other distros). Reopen Focus Guard afterwards.
 
 ---
@@ -184,7 +183,7 @@ The desktop app is GTK3 on Linux and PySide6 (Qt6) on Windows; features and keyb
 - **Flexible breaks (`2m` / `5m` / `15m`)**: Pause drift detection for a timed break with automatic resume and a gentle end-of-break notification.
 - **Compact HUD mode (`Ctrl+M`)**: Collapses presets, settings, and activity log into a minimal status strip.
 - **Daily summary (`Daily summary…`)**: Displays time-weighted Today and 7-day focus rate, longest streak, and top distractions from the full retained rolling history (sparse state-change + 15 s heartbeat entries, compressed 1 MiB segments pruned at 7 days / 20 MB).
-- **Updates button**: Opens the GitHub Releases page in your browser so you can download the latest installer or `.deb`.
+- **Updates button**: Opens your browser to the latest installer download for your platform (`FocusGuard-Setup.exe` on Windows, `focus-guard_amd64.deb` on Linux), falling back to the GitHub Releases page if the direct link cannot be opened.
 - **Drift nudge card**: When you stray past the grace period, Focus Guard shows an always-on-top card (top-right of the active monitor, without stealing keyboard focus) with the off-task duration, app/site label, reason, goal, and **Back to task**, **Trust this app**, and **Take a 5m break** actions. The card does not grab focus when it appears, but can be clicked or focused deliberately with `Ctrl+Shift+N`; its buttons are keyboard-operable (Enter/Space) with accessible names/descriptions. If a keyword block is driving the drift, **Trust this app** is disabled with a tooltip/accessible explanation because keyword rules outrank app trust. It hides automatically on recovery, pause, break, idle, or when you focus Focus Guard itself. Toggle it with **Show nudge card** in Settings.
 - **Actionable notifications & tray**: The OS notification is a fallback when the nudge card is disabled or unavailable. Linux `Notify 0.7` and Windows (`windows-toasts`) alerts use clear drift copy, **Trust this app** / **Snooze** actions reflecting your selected break duration, and critical urgency escalation on Windows. The alert sound is on by default in the desktop GUI (`--no-sound` mutes it). The system tray (`AyatanaAppIndicator3` / `Gtk.StatusIcon` on Linux, `QSystemTrayIcon` on Windows) lets you minimize to tray.
 

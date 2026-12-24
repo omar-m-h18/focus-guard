@@ -5,6 +5,14 @@ import math
 DEFAULT_TASK = "focus guard python terminal"
 DEFAULT_GRACE_SEC = 30.0
 RELEASES_URL = "https://github.com/omar-m-h18/focus-guard/releases/latest"
+WINDOWS_INSTALLER_URL = (
+    "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
+    "FocusGuard-Setup.exe"
+)
+LINUX_DEB_URL = (
+    "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
+    "focus-guard_amd64.deb"
+)
 GRACE_CHOICES = (15, 30, 45, 60)
 SNOOZE_CHOICES = (120, 300, 900)
 SNOOZE_SEC = 300

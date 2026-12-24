@@ -424,20 +424,31 @@ class TestWinApp(unittest.TestCase):
                 start_minimized=True,
             )
 
-    def test_updates_button_opens_releases_page_and_reports_failure(self):
+    def test_updates_button_opens_installer_download_and_falls_back(self):
         app, _ = self._make_app()
-        self.assertEqual(
-            app.updates_btn.toolTip(),
-            "Open the GitHub Releases page to download the latest version",
-        )
+        self.assertIn("latest Windows installer", app.updates_btn.toolTip())
         with mock.patch.object(
             gui_win.QtGui.QDesktopServices, "openUrl", return_value=True
         ) as open_url:
             app.updates_btn.click()
         open_url.assert_called_once()
         self.assertEqual(
-            open_url.call_args.args[0].toString(), session.RELEASES_URL
+            open_url.call_args.args[0].toString(), session.WINDOWS_INSTALLER_URL
         )
+        self.assertIn("latest installer", app.feedback.text())
+
+        # Primary download link fails -> fall back to the Releases page.
+        with mock.patch.object(
+            gui_win.QtGui.QDesktopServices,
+            "openUrl",
+            side_effect=[False, True],
+        ) as open_url:
+            app.updates_btn.click()
+        self.assertEqual(
+            [call.args[0].toString() for call in open_url.call_args_list],
+            [session.WINDOWS_INSTALLER_URL, session.RELEASES_URL],
+        )
+        self.assertIn("Releases page", app.feedback.text())
 
         with mock.patch.object(
             gui_win.QtGui.QDesktopServices, "openUrl", return_value=False

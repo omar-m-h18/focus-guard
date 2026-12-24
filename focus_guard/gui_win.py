@@ -35,6 +35,7 @@ from .session import (
     MAX_ITEMS,
     RELEASES_URL,
     SNOOZE_CHOICES,
+    WINDOWS_INSTALLER_URL,
     SNOOZE_SEC,
     format_session_text,
     normalize_grace_sec,
@@ -515,11 +516,11 @@ class WinApp:
 
         self.updates_btn = QtWidgets.QPushButton("&Updates")
         self.updates_btn.setToolTip(
-            "Open the GitHub Releases page to download the latest version"
+            "Download the latest Windows installer in your browser (opens the Releases page if that fails)"
         )
         _set_accessible(
             self.updates_btn,
-            description="Open the GitHub Releases page in your browser to download the latest version",
+            description="Open your browser to download the latest Focus Guard installer from GitHub Releases",
         )
         self.updates_btn.clicked.connect(self._on_open_updates)
         fb_row.addWidget(self.updates_btn)
@@ -1566,12 +1567,22 @@ class WinApp:
 
     # -- Dialogs ------------------------------------------------------
     def _on_open_updates(self, *_args):
-        opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL))
-        if not opened:
+        opened = QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl(WINDOWS_INSTALLER_URL)
+        )
+        if opened:
             self.feedback.setText(
-                f"Could not open browser — visit {RELEASES_URL}"
+                "Downloading the latest installer in your browser — run it to update"
             )
-        return opened
+            return True
+        fallback = QtGui.QDesktopServices.openUrl(QtCore.QUrl(RELEASES_URL))
+        if fallback:
+            self.feedback.setText(
+                "Opened the GitHub Releases page to download the latest version"
+            )
+            return True
+        self.feedback.setText(f"Could not open browser — visit {RELEASES_URL}")
+        return False
 
     def _on_manage_rules(self):
         dialog = QtWidgets.QDialog(self.win)

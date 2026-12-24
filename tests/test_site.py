@@ -109,6 +109,21 @@ class TestLandingPage(unittest.TestCase):
             self.assertIn(question, self.visible_text)
             self.assertIn(answer, self.visible_text)
 
+    def test_stable_direct_download_links_are_present(self):
+        setup_url = (
+            "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
+            "FocusGuard-Setup.exe"
+        )
+        deb_url = (
+            "https://github.com/omar-m-h18/focus-guard/releases/latest/download/"
+            "focus-guard_amd64.deb"
+        )
+        self.assertIn(f'href="{setup_url}"', self.html)
+        self.assertIn(f'href="{deb_url}"', self.html)
+        self.assertIn("always downloads the newest installer", self.visible_text)
+        self.assertIn("always the newest version", self.visible_text)
+        self.assertIn("releases/latest", self.html)
+
     def test_comparison_faq_is_factual_and_non_blocking_claim_is_present(self):
         self.assertIn("not a blocker", self.visible_text)
         self.assertIn("ActivityWatch", self.html)

@@ -4458,31 +4458,41 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
             "python terminal", 1.0, grace_sec=8.0, rules_path=self._make_rules_path()
         )
 
-    def test_updates_button_opens_releases_page_and_reports_failure(self):
+    def test_updates_button_opens_deb_download_and_falls_back(self):
         updates_btn = [b for b in self.mocks["buttons"] if b.label == "_Updates"][0]
         self.assertTrue(updates_btn.mnemonic)
-        self.assertEqual(
-            updates_btn.tooltip_text,
-            "Open the GitHub Releases page to download the latest version",
-        )
-        self.assertEqual(
+        self.assertIn("latest .deb", updates_btn.tooltip_text)
+        self.assertIn(
+            "latest Focus Guard .deb",
             updates_btn.get_accessible().description,
-            "Open the GitHub Releases page in your browser to download the latest version",
         )
         clicked_cbs = [
             cb for sig, cb in updates_btn.connected if sig == "clicked"
         ]
         self.assertEqual(len(clicked_cbs), 1)
+        current_time = getattr(gui.Gdk, "CURRENT_TIME", 0)
 
         with mock.patch.object(
             gui.Gtk, "show_uri_on_window", return_value=True
         ) as show_uri:
             clicked_cbs[0](updates_btn)
         show_uri.assert_called_once_with(
-            self.app.win,
-            "https://github.com/omar-m-h18/focus-guard/releases/latest",
-            getattr(gui.Gdk, "CURRENT_TIME", 0),
+            self.app.win, gui.LINUX_DEB_URL, current_time
         )
+        self.assertIn("latest .deb", self.app.feedback.label)
+
+        # Primary download link fails -> fall back to the Releases page.
+        with mock.patch.object(
+            gui.Gtk,
+            "show_uri_on_window",
+            side_effect=[False, True],
+        ) as show_uri:
+            clicked_cbs[0](updates_btn)
+        self.assertEqual(
+            [call.args[1] for call in show_uri.call_args_list],
+            [gui.LINUX_DEB_URL, gui.RELEASES_URL],
+        )
+        self.assertIn("Releases page", self.app.feedback.label)
 
         with mock.patch.object(
             gui.Gtk, "show_uri_on_window", side_effect=RuntimeError("no handler")

@@ -168,6 +168,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Create stable download aliases
+        run: |
+          cd dist
+          cp "$(ls FocusGuard-Setup-*.exe | head -n 1)" FocusGuard-Setup.exe
+          cp "$(ls *.deb | head -n 1)" focus-guard_amd64.deb
+
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
@@ -181,13 +187,13 @@ jobs:
             ## Quick Install
 
             ### Windows 10 / 11
-            - **Installer:** Download and run `FocusGuard-Setup-*.exe` (per-user install, no admin rights required).
+            - **Installer (recommended):** Download and run `FocusGuard-Setup.exe` — the stable link always serves the newest version (per-user install, no admin rights required). The versioned `FocusGuard-Setup-*.exe` is also in **Assets**.
             - **Portable:** Download `FocusGuard-portable-win64.zip`, extract, and launch `focus-guard-gui.exe` (or `focus-guard.exe` from a terminal).
 
             ### Debian / Ubuntu / Mint (`.deb`)
-            Download `focus-guard_*_all.deb` from **Assets** below, then install:
+            Download `focus-guard_amd64.deb` (stable name for the newest version; versioned `focus-guard_*_all.deb` is also in **Assets**), then install:
             ```bash
-            sudo apt install ./focus-guard_*_all.deb
+            sudo apt install ./focus-guard_amd64.deb
             ```
 
             ### Arch Linux / CachyOS (`PKGBUILD`)
@@ -213,4 +219,6 @@ jobs:
             dist/*.tar.gz
             dist/FocusGuard-portable-win64.zip
             dist/FocusGuard-Setup-*.exe
+            dist/FocusGuard-Setup.exe
+            dist/focus-guard_amd64.deb
             dist/SHA256SUMS.txt

@@ -52,6 +52,7 @@ from .session import (  # noqa: E402
     GOAL_PRESETS,
     GRACE_CHOICES,
     MAX_ITEMS,
+    LINUX_DEB_URL,
     RELEASES_URL,
     SNOOZE_CHOICES,
     SNOOZE_SEC,
@@ -558,11 +559,11 @@ class App:
 
         updates_btn = Gtk.Button.new_with_mnemonic("_Updates")
         updates_btn.set_tooltip_text(
-            "Open the GitHub Releases page to download the latest version"
+            "Download the latest .deb in your browser (opens the Releases page if that fails)"
         )
         _set_accessible(
             updates_btn,
-            description="Open the GitHub Releases page in your browser to download the latest version",
+            description="Open your browser to download the latest Focus Guard .deb from GitHub Releases",
         )
         updates_btn.connect("clicked", self._on_open_updates)
         fb_row.pack_start(updates_btn, False, False, 0)
@@ -1834,16 +1835,33 @@ class App:
         self._reevaluate_last_sample(reset_to_on_task=False)
 
     def _on_open_updates(self, *_args):
+        current_time = getattr(Gdk, "CURRENT_TIME", 0)
         try:
             opened = Gtk.show_uri_on_window(
-                self.win, RELEASES_URL, getattr(Gdk, "CURRENT_TIME", 0)
+                self.win, LINUX_DEB_URL, current_time
             )
         except Exception:
             opened = False
-        if not opened:
+        if opened:
+            self.feedback.set_label(
+                "Downloading the latest .deb in your browser — install it with your package manager"
+            )
+            return True
+        try:
+            opened = Gtk.show_uri_on_window(
+                self.win, RELEASES_URL, current_time
+            )
+        except Exception:
+            opened = False
+        if opened:
+            self.feedback.set_label(
+                "Opened the GitHub Releases page to download the latest version"
+            )
+        else:
             self.feedback.set_label(
                 f"Could not open browser — visit {RELEASES_URL}"
             )
+        return opened
 
     def _on_manage_rules(self, *_args):
         dialog = Gtk.Dialog(
