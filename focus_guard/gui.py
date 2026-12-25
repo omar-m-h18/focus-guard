@@ -57,12 +57,16 @@ from .session import (  # noqa: E402
     FIRST_RUN_HINT_DISMISS,
     FIRST_RUN_HINT_FIND_HELP,
     FIRST_RUN_HINT_LINES,
+    ACTIVITY_EMPTY_TEXT,
     FIRST_RUN_HINT_TITLE,
     GOAL_PRESETS,
     GRACE_CHOICES,
     MAX_ITEMS,
     LINUX_DEB_URL,
     RELEASES_URL,
+    SETTINGS_HEADING_ALERTS,
+    SETTINGS_HEADING_STARTUP,
+    SETTINGS_HEADING_TIPS,
     SNOOZE_CHOICES,
     SNOOZE_SEC,
     is_debian_family,
@@ -289,6 +293,8 @@ class App:
         self._focused_sec = 0.0
         self._off_sec = 0.0
         self._alert_count = 0
+        self._session_started_mono = None
+        self._session_elapsed_sec = 0.0
         self._last_eval_ts = None
         self._last_log_key = None
         self._tray_show_item = None
@@ -501,6 +507,13 @@ class App:
         _add_style_class(self.session_label, "fg-meta")
         _set_accessible(self.session_label, name="Session summary")
         hero_box.pack_start(self.session_label, False, False, 0)
+        self.elapsed_label = Gtk.Label(label="Monitored 0s")
+        self.elapsed_label.set_xalign(0.0)
+        self.elapsed_label.set_can_focus(False)
+        _add_style_class(self.elapsed_label, "fg-muted")
+        _add_style_class(self.elapsed_label, "fg-meta")
+        _set_accessible(self.elapsed_label, name="Session elapsed")
+        hero_box.pack_start(self.elapsed_label, False, False, 0)
         self.version_label = Gtk.Label(label=f"v{diagnostics.app_version()}")
         self.version_label.set_xalign(0.0)
         self.version_label.set_selectable(True)
@@ -740,6 +753,11 @@ class App:
         settings_pop = Gtk.Popover()
         settings_pop.set_border_width(10)
         pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.alerts_heading = Gtk.Label(label=SETTINGS_HEADING_ALERTS)
+        self.alerts_heading.set_xalign(0.0)
+        self.alerts_heading.set_can_focus(False)
+        _add_style_class(self.alerts_heading, "fg-hint-title")
+        pop_box.pack_start(self.alerts_heading, False, False, 0)
         pop_box.pack_start(self.notify_chk, False, False, 0)
         pop_box.pack_start(self.nudge_chk, False, False, 0)
         pop_box.pack_start(self.sound_chk, False, False, 0)
@@ -747,6 +765,28 @@ class App:
         delay_row.pack_start(grace_lbl, False, False, 0)
         delay_row.pack_start(self.grace_combo, False, False, 0)
         pop_box.pack_start(delay_row, False, False, 0)
+        self.startup_heading = Gtk.Label(label=SETTINGS_HEADING_STARTUP)
+        self.startup_heading.set_xalign(0.0)
+        self.startup_heading.set_can_focus(False)
+        _add_style_class(self.startup_heading, "fg-hint-title")
+        pop_box.pack_start(self.startup_heading, False, False, 0)
+        self.autostart_label = Gtk.Label(
+            label=diagnostics.autostart_status_text(
+                diagnostics.autostart_enabled()
+            )
+        )
+        self.autostart_label.set_xalign(0.0)
+        self.autostart_label.set_line_wrap(True)
+        self.autostart_label.set_can_focus(False)
+        _add_style_class(self.autostart_label, "fg-muted")
+        _add_style_class(self.autostart_label, "fg-meta")
+        _set_accessible(self.autostart_label, name="Autostart status")
+        pop_box.pack_start(self.autostart_label, False, False, 0)
+        self.tips_heading = Gtk.Label(label=SETTINGS_HEADING_TIPS)
+        self.tips_heading.set_xalign(0.0)
+        self.tips_heading.set_can_focus(False)
+        _add_style_class(self.tips_heading, "fg-hint-title")
+        pop_box.pack_start(self.tips_heading, False, False, 0)
         self.show_hint_btn = Gtk.Button(label="Show first-run tips")
         self.show_hint_btn.set_tooltip_text("Show the first-run tips card again")
         _set_accessible(
@@ -853,7 +893,17 @@ class App:
             description="Expand or collapse recent window activity log",
         )
         exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.log_empty_label = Gtk.Label(label=ACTIVITY_EMPTY_TEXT)
+        self.log_empty_label.set_xalign(0.0)
+        self.log_empty_label.set_line_wrap(True)
+        self.log_empty_label.set_selectable(True)
+        self.log_empty_label.set_can_focus(False)
+        _add_style_class(self.log_empty_label, "fg-muted")
+        _add_style_class(self.log_empty_label, "fg-meta")
+        _set_accessible(self.log_empty_label, name="Activity log empty state")
+        exp_box.pack_start(self.log_empty_label, False, False, 0)
         exp_box.pack_start(self.scw, True, True, 0)
+        self._update_log_empty_state()
         clear_btn = Gtk.Button.new_with_mnemonic("_Clear activity log")
         clear_btn.set_tooltip_text(
             "Clear the displayed activity log without resetting totals or drift detection"
@@ -1424,6 +1474,24 @@ class App:
 
     def _update_session_label(self):
         self.session_label.set_label(self._format_session_text())
+
+    def _update_elapsed(self, now_mono):
+        if self._session_started_mono is None:
+            self._session_started_mono = float(now_mono)
+        self._session_elapsed_sec = max(
+            0.0, float(now_mono) - self._session_started_mono
+        )
+        self.elapsed_label.set_label(
+            "Monitored " + self._format_duration(self._session_elapsed_sec)
+        )
+
+    def _update_log_empty_state(self):
+        empty = not self.items
+        self.log_empty_label.set_no_show_all(not empty)
+        if empty:
+            self.log_empty_label.show_all()
+        else:
+            self.log_empty_label.hide()
 
     @staticmethod
     def _truncate_app_name(name, max_len=18):
@@ -2938,6 +3006,7 @@ class App:
         if self._stopped or self._paused or gen != self._generation:
             return False
         now_mono = time.monotonic()
+        self._update_elapsed(now_mono)
         outcome = self.monitor.step(sample, now_mono=now_mono)
         kind = outcome["kind"]
         if kind == "self_window":
@@ -3034,6 +3103,7 @@ class App:
             or vadj.get_value() + vadj.get_page_size() >= vadj.get_upper() - 24
         )
         buf.insert(buf.get_end_iter(), item + "\n")
+        self._update_log_empty_state()
         while buf.get_line_count() - 1 > MAX_ITEMS:
             start = buf.get_start_iter()
             line_end = buf.get_iter_at_line(1)
@@ -3044,6 +3114,7 @@ class App:
     def _refresh_list(self):
         buf = self.text.get_buffer()
         buf.set_text("\n".join(self.items) + ("\n" if self.items else ""))
+        self._update_log_empty_state()
 
 
 def main(argv=None):

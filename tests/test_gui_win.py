@@ -1582,7 +1582,7 @@ class TestWinApp(unittest.TestCase):
             self.assertNotIn(letter, seen, f"{letter}: {text} vs {seen.get(letter)}")
             seen[letter] = text
         self.assertEqual(
-            set(seen), set("gcpbtfymusnaovhi")
+            set(seen), set("gcpbtfymusnaovil")
         )
 
         labels = {
@@ -1809,6 +1809,24 @@ class TestWinApp(unittest.TestCase):
             gui_win.help_content.TUTORIAL_VERSION,
         )
         self.assertEqual(app._tutorial_dialog, None)
+
+    def test_d5_settings_headings_autostart_elapsed_and_log_empty_state(self):
+        app, _ = self._make_app()
+        self.assertEqual(app.alerts_heading.text(), "Alerts")
+        self.assertEqual(app.startup_heading.text(), "Startup")
+        self.assertEqual(app.tips_heading.text(), "Tips & Help")
+        self.assertTrue(app.autostart_label.text().startswith("Autostart:"))
+        self.assertEqual(app.elapsed_label.text(), "Monitored 0s")
+        app._update_elapsed(100.0)
+        app._update_elapsed(161.0)
+        self.assertEqual(app.elapsed_label.text(), "Monitored 1m")
+        self.assertFalse(app.log_empty_label.isHidden())
+        app.items.append("item")
+        app._update_log_empty_state()
+        self.assertTrue(app.log_empty_label.isHidden())
+        app.items.clear()
+        app._update_log_empty_state()
+        self.assertFalse(app.log_empty_label.isHidden())
 
     def test_feedback_severity_property_and_accessible_description(self):
         app, _ = self._make_app()

@@ -35,6 +35,7 @@ from .notifier import bell, notify_actionable
 from .nudge import NudgeEpisode, build_nudge_copy
 from .nudge_qt import NudgeWindow
 from .session import (
+    ACTIVITY_EMPTY_TEXT,
     DEFAULT_TASK,
     FEEDBACK_ERROR,
     FEEDBACK_INFO,
@@ -52,6 +53,9 @@ from .session import (
     SNOOZE_CHOICES,
     WINDOWS_INSTALLER_URL,
     WINDOWS_PORTABLE_URL,
+    SETTINGS_HEADING_ALERTS,
+    SETTINGS_HEADING_STARTUP,
+    SETTINGS_HEADING_TIPS,
     SNOOZE_SEC,
     format_session_text,
     normalize_grace_sec,
@@ -317,6 +321,8 @@ class WinApp:
         self._focused_sec = 0.0
         self._off_sec = 0.0
         self._alert_count = 0
+        self._session_started_mono = None
+        self._session_elapsed_sec = 0.0
         self._last_eval_ts = None
         self._last_log_key = None
 
@@ -511,6 +517,10 @@ class WinApp:
         self.session_label.setObjectName("fgMeta")
         _set_accessible(self.session_label, name="Session summary")
         hero_layout.addWidget(self.session_label)
+        self.elapsed_label = QtWidgets.QLabel("Monitored 0s")
+        self.elapsed_label.setObjectName("fgMeta")
+        _set_accessible(self.elapsed_label, name="Session elapsed")
+        hero_layout.addWidget(self.elapsed_label)
         self.version_label = QtWidgets.QLabel(f"v{diagnostics.app_version()}")
         self.version_label.setObjectName("fgMeta")
         self.version_label.setTextInteractionFlags(
@@ -679,6 +689,9 @@ class WinApp:
         pop_layout.setContentsMargins(10, 8, 10, 8)
         pop_layout.setSpacing(8)
 
+        self.alerts_heading = QtWidgets.QLabel(SETTINGS_HEADING_ALERTS)
+        self.alerts_heading.setObjectName("fgHintTitle")
+        pop_layout.addWidget(self.alerts_heading)
         self.notify_chk = QtWidgets.QCheckBox("&Notifications")
         self.notify_chk.setChecked(self.notify_enabled)
         self.notify_chk.setToolTip("Show desktop notifications when straying from task")
@@ -738,6 +751,21 @@ class WinApp:
         delay_row.addWidget(grace_lbl)
         delay_row.addWidget(self.grace_combo)
         pop_layout.addLayout(delay_row)
+        self.startup_heading = QtWidgets.QLabel(SETTINGS_HEADING_STARTUP)
+        self.startup_heading.setObjectName("fgHintTitle")
+        pop_layout.addWidget(self.startup_heading)
+        self.autostart_label = QtWidgets.QLabel(
+            diagnostics.autostart_status_text(
+                diagnostics.autostart_enabled(platform_name="win32")
+            )
+        )
+        self.autostart_label.setWordWrap(True)
+        self.autostart_label.setObjectName("fgMeta")
+        _set_accessible(self.autostart_label, name="Autostart status")
+        pop_layout.addWidget(self.autostart_label)
+        self.tips_heading = QtWidgets.QLabel(SETTINGS_HEADING_TIPS)
+        self.tips_heading.setObjectName("fgHintTitle")
+        pop_layout.addWidget(self.tips_heading)
 
         self.show_hint_btn = QtWidgets.QPushButton("Show first-run t&ips")
         self.show_hint_btn.setToolTip("Show the first-run tips card again")
@@ -828,6 +856,11 @@ class WinApp:
         act_layout.setContentsMargins(0, 0, 0, 0)
         act_layout.setSpacing(6)
 
+        self.log_empty_label = QtWidgets.QLabel(ACTIVITY_EMPTY_TEXT)
+        self.log_empty_label.setWordWrap(True)
+        self.log_empty_label.setObjectName("fgMeta")
+        _set_accessible(self.log_empty_label, name="Activity log empty state")
+        act_layout.addWidget(self.log_empty_label)
         self.text = QtWidgets.QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setMinimumHeight(140)
@@ -842,9 +875,9 @@ class WinApp:
 
         clear_row = QtWidgets.QHBoxLayout()
         clear_row.addStretch(1)
-        self.clear_btn = QtWidgets.QPushButton("Clear &history")
+        self.clear_btn = QtWidgets.QPushButton("Clear activity &log")
         self.clear_btn.setToolTip(
-            "Clear the activity log without resetting drift detection"
+            "Clear the displayed activity log without resetting totals or drift detection"
         )
         _set_accessible(
             self.clear_btn,
@@ -854,6 +887,7 @@ class WinApp:
         clear_row.addWidget(self.clear_btn)
         act_layout.addLayout(clear_row)
 
+        self._update_log_empty_state()
         self.activity_panel.hide()
         exp_layout.addWidget(self.activity_panel, 1)
         root.addWidget(self.expander_widget, 1)
@@ -1275,6 +1309,26 @@ class WinApp:
             format_session_text(self._focused_sec, self._off_sec, self._alert_count)
         )
 
+    def _format_duration(self, sec):
+        sec = max(0, int(sec))
+        if sec < 60:
+            return f"{sec}s"
+        return f"{sec // 60}m"
+
+    def _update_elapsed(self, now_mono):
+        if self._session_started_mono is None:
+            self._session_started_mono = float(now_mono)
+        self._session_elapsed_sec = max(
+            0.0, float(now_mono) - self._session_started_mono
+        )
+        self.elapsed_label.setText(
+            "Monitored " + self._format_duration(self._session_elapsed_sec)
+        )
+
+    def _update_log_empty_state(self):
+        if hasattr(self, "log_empty_label"):
+            self.log_empty_label.setVisible(not self.items)
+
     def _current_app_name(self):
         if not self._last_sample:
             return ""
@@ -1633,6 +1687,7 @@ class WinApp:
         self.items.clear()
         self._last_log_key = None
         self.text.clear()
+        self._update_log_empty_state()
         self._set_feedback(
             "Activity log cleared (totals and drift state unchanged)",
             FEEDBACK_SUCCESS,
@@ -2670,6 +2725,7 @@ class WinApp:
         if self._stopped or self._paused or gen != self._generation:
             return
         now_mono = time.monotonic()
+        self._update_elapsed(now_mono)
         outcome = self.monitor.step(sample, now_mono=now_mono)
         kind = outcome["kind"]
         if kind == "self_window":
@@ -2746,6 +2802,7 @@ class WinApp:
 
     def _append_item(self, item):
         self.text.appendPlainText(item)
+        self._update_log_empty_state()
         doc = self.text.document()
         while doc.blockCount() > MAX_ITEMS + 1:
             cursor = QtGui.QTextCursor(doc.begin())

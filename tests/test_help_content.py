@@ -1,5 +1,7 @@
 """Tests for pure help/changelog/diagnostics content modules."""
 
+import os
+import tempfile
 import unittest
 
 from focus_guard import __version__, changelog, diagnostics, help_content
@@ -82,6 +84,43 @@ class TestDiagnostics(unittest.TestCase):
     def test_platform_label_default_and_override(self):
         self.assertEqual(diagnostics.platform_label("Linux 6.1"), "Linux 6.1")
         self.assertTrue(diagnostics.platform_label().strip())
+
+
+class TestAutostartDiagnostics(unittest.TestCase):
+    def test_linux_autostart_path_and_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = diagnostics.linux_autostart_path(home=tmp)
+            self.assertEqual(
+                path,
+                os.path.join(tmp, ".config", "autostart", "focus-guard.desktop"),
+            )
+            self.assertFalse(
+                diagnostics.autostart_enabled(platform_name="linux", home=tmp)
+            )
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("[Desktop Entry]\n")
+            self.assertTrue(
+                diagnostics.autostart_enabled(platform_name="linux", home=tmp)
+            )
+
+    def test_windows_override_and_status_text(self):
+        self.assertTrue(
+            diagnostics.autostart_enabled(
+                platform_name="win32", windows_run_enabled=True
+            )
+        )
+        self.assertFalse(
+            diagnostics.autostart_enabled(
+                platform_name="win32", windows_run_enabled=False
+            )
+        )
+        self.assertTrue(
+            diagnostics.autostart_status_text(True).startswith("Autostart: On")
+        )
+        self.assertTrue(
+            diagnostics.autostart_status_text(False).startswith("Autostart: Off")
+        )
 
 
 class TestInAppChangelog(unittest.TestCase):

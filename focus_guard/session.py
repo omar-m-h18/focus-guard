@@ -35,6 +35,13 @@ FIRST_RUN_HINT_LINES = (
 )
 FIRST_RUN_HINT_DISMISS = "Got it"
 FIRST_RUN_HINT_FIND_HELP = "Find Tutorial, FAQ, and shortcuts under Help."
+ACTIVITY_EMPTY_TEXT = (
+    "No activity yet — Focus Guard logs changes while it monitors. "
+    "On Linux it needs an X11/Xorg session."
+)
+SETTINGS_HEADING_ALERTS = "Alerts"
+SETTINGS_HEADING_STARTUP = "Startup"
+SETTINGS_HEADING_TIPS = "Tips & Help"
 FEEDBACK_INFO = "info"
 FEEDBACK_SUCCESS = "success"
 FEEDBACK_WARNING = "warning"

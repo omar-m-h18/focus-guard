@@ -1457,11 +1457,29 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertEqual(self.app.settings_btn.label, "_Settings")
         self.assertTrue(self.app.settings_btn.use_underline)
         pop_box = pop.child
+        self.assertIn(self.app.alerts_heading, pop_box.children)
         self.assertIn(self.app.notify_chk, pop_box.children)
         self.assertIn(self.app.nudge_chk, pop_box.children)
         self.assertIn(self.app.sound_chk, pop_box.children)
-        delay_row = pop_box.children[3]
-        self.assertIn(self.app.grace_combo, delay_row.children)
+        delay_rows = [
+            row
+            for row in pop_box.children
+            if hasattr(row, "children")
+            and self.app.grace_combo in row.children
+        ]
+        self.assertEqual(len(delay_rows), 1)
+        self.assertIn(self.app.startup_heading, pop_box.children)
+        self.assertIn(self.app.autostart_label, pop_box.children)
+        self.assertIn(self.app.tips_heading, pop_box.children)
+        self.assertIn(self.app.show_hint_btn, pop_box.children)
+        self.assertIn(self.app.show_tutorial_btn, pop_box.children)
+        self.assertIn(self.app.help_hint_label, pop_box.children)
+        self.assertEqual(self.app.alerts_heading.label, "Alerts")
+        self.assertEqual(self.app.startup_heading.label, "Startup")
+        self.assertEqual(self.app.tips_heading.label, "Tips & Help")
+        self.assertTrue(
+            self.app.autostart_label.label.startswith("Autostart:")
+        )
         self.assertEqual(self.app.feedback.label, "")
 
         default_app = gui.App(
@@ -5305,6 +5323,25 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
         labels = [lbl.label for lbl in self.mocks["labels"]]
         for sc in gui.help_content.SHORTCUTS:
             self.assertIn(sc.keys, labels)
+
+    def test_d5_settings_headings_autostart_elapsed_and_log_empty_state(self):
+        self.assertEqual(self.app.alerts_heading.label, "Alerts")
+        self.assertEqual(self.app.startup_heading.label, "Startup")
+        self.assertEqual(self.app.tips_heading.label, "Tips & Help")
+        self.assertTrue(
+            self.app.autostart_label.label.startswith("Autostart:")
+        )
+        self.assertEqual(self.app.elapsed_label.label, "Monitored 0s")
+        self.app._update_elapsed(100.0)
+        self.app._update_elapsed(161.0)
+        self.assertEqual(self.app.elapsed_label.label, "Monitored 1m")
+        self.assertTrue(self.app.log_empty_label.visible)
+        self.app.items.append("item")
+        self.app._update_log_empty_state()
+        self.assertFalse(self.app.log_empty_label.visible)
+        self.app.items.clear()
+        self.app._update_log_empty_state()
+        self.assertTrue(self.app.log_empty_label.visible)
 
     def test_feedback_severity_class_and_accessible_description(self):
         self.app._set_feedback("Saved", gui.FEEDBACK_SUCCESS)

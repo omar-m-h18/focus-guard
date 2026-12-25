@@ -2,6 +2,16 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Settings grouping + autostart status**: the Settings popover is grouped with **Alerts**, **Startup**, and **Tips & Help** headings, and shows an **Autostart: On/Off** status line (`diagnostics.autostart_enabled()` checks the XDG autostart file on Linux or `HKCU\...\Run\FocusGuard` on Windows, injectable for tests).
+- **Session elapsed timer**: the hero card now shows `Monitored 0s` / `Monitored 1m` (elapsed time since the first evaluated sample, frozen until monitoring begins) beside the session summary.
+- **Activity-log empty state**: when no activity entries exist yet, a short hint explains that Focus Guard logs changes while it monitors and that Linux needs an X11/Xorg session; it hides automatically once entries arrive and returns after **Clear activity log**.
+
+### Changed
+- **Qt clear mnemonic fix**: renamed `Clear &history` to `Clear activity &log` so the Qt mnemonic does not collide with `Show nudge c&ard` while matching the visible `Clear activity log` label (GTK `_Clear activity log` unchanged).
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

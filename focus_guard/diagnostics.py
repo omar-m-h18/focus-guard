@@ -2,6 +2,7 @@
 
 import os
 import platform
+import sys
 
 from . import __version__, state
 
@@ -17,6 +18,50 @@ def platform_label(platform_name=None):
         release = platform.release() or ""
         return f"{name} {release}".strip() if release else name
     return str(platform_name).strip() or "Unknown"
+
+
+def linux_autostart_path(home=None):
+    """Return the XDG autostart desktop-entry path for the current user."""
+    base = home if home is not None else os.path.expanduser("~")
+    return os.path.join(base, ".config", "autostart", "focus-guard.desktop")
+
+
+def _windows_autostart_enabled():
+    """Return True when HKCU Run has a FocusGuard entry (Windows only)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+        ) as key:
+            value, _kind = winreg.QueryValueEx(key, "FocusGuard")
+        return bool(str(value).strip())
+    except (ImportError, OSError):
+        return False
+
+
+def autostart_enabled(platform_name=None, home=None, windows_run_enabled=None):
+    """Return True when Focus Guard is configured to start at sign-in.
+
+    Testable pure-ish helper: pass *platform_name*, *home*, or
+    *windows_run_enabled* to override OS probing.
+    """
+    name = str(platform_name if platform_name is not None else sys.platform).lower()
+    if name.startswith("win"):
+        if windows_run_enabled is not None:
+            return bool(windows_run_enabled)
+        return _windows_autostart_enabled()
+    return os.path.isfile(linux_autostart_path(home))
+
+
+def autostart_status_text(enabled):
+    """Human-readable autostart line for Settings."""
+    if enabled:
+        return "Autostart: On — starts minimized at sign-in"
+    return "Autostart: Off — install with autostart (Windows installer option or ./install.sh --autostart)"
 
 
 def data_dir(state_file=None):
