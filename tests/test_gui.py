@@ -1416,7 +1416,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         for txt in mnemonic_texts:
             idx = txt.index("_")
             chars.append(txt[idx + 1].lower())
-        self.assertEqual(len(chars), 17)
+        self.assertEqual(len(chars), 19)
         self.assertEqual(
             set(chars),
             {
@@ -1436,6 +1436,8 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
                 "d",
                 "u",
                 "h",
+                "q",
+                "e",
             },
         )
         self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
@@ -4670,7 +4672,7 @@ class TestUiUxImprovements(_HeadlessGuiMixin, unittest.TestCase):
         self.app.win.hide.assert_called_once_with()
         self.assertEqual(
             self.app.feedback.label,
-            "Minimized to tray — Focus Guard is still monitoring",
+            "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.",
         )
         self.assertEqual(self.app._tray_show_item.label, "Show Window")
 
@@ -5342,6 +5344,46 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
         self.app.items.clear()
         self.app._update_log_empty_state()
         self.assertTrue(self.app.log_empty_label.visible)
+
+    def test_quit_button_stops_cleanly(self):
+        quit_btns = [b for b in self.mocks["buttons"] if b.label == "_Quit"]
+        self.assertEqual(len(quit_btns), 1)
+        self.assertIs(self.app.quit_btn, quit_btns[0])
+        self.assertEqual(
+            self.app.quit_btn.tooltip_text,
+            "Stop monitoring and exit Focus Guard (Ctrl+Q)",
+        )
+        self.assertEqual(
+            self.app.quit_btn.get_accessible().name, "Quit Focus Guard"
+        )
+        cbs = [cb for sig, cb in self.app.quit_btn.connected if sig == "clicked"]
+        self.assertEqual(len(cbs), 1)
+        cbs[0](self.app.quit_btn)
+        self.assertTrue(self.app._stopped)
+
+    def test_close_to_tray_setting_controls_window_close(self):
+        chk = self.app.close_to_tray_chk
+        self.assertEqual(chk.label, "Clos_e window hides to tray")
+        self.assertTrue(chk.get_active())
+        self.assertTrue(self.app._close_to_tray_enabled())
+        self.app._tray = mock.Mock()
+        self.app.win.hide.reset_mock()
+        self.assertTrue(self.app._on_delete_event())
+        self.app.win.hide.assert_called_once_with()
+        self.assertEqual(self.app.feedback.label, "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.")
+
+        chk.set_active(False)
+        self.app._on_close_to_tray_toggled(chk)
+        self.assertFalse(self.app._close_to_tray_enabled())
+        self.assertEqual(self.app.feedback.label, "Window close quits Focus Guard")
+        loaded = gui.settings_store.load_settings(self.settings_path)
+        self.assertFalse(loaded["close_to_tray"])
+        self.assertFalse(self.app._on_delete_event())
+
+        chk.set_active(True)
+        self.app._on_close_to_tray_toggled(chk)
+        self.assertTrue(self.app._close_to_tray_enabled())
+        self.assertEqual(self.app.feedback.label, "Window close hides to tray")
 
     def test_feedback_severity_class_and_accessible_description(self):
         self.app._set_feedback("Saved", gui.FEEDBACK_SUCCESS)

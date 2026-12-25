@@ -49,6 +49,7 @@ from .session import (
     GOAL_PRESETS,
     GRACE_CHOICES,
     MAX_ITEMS,
+    MINIMIZED_TO_TRAY_MESSAGE,
     RELEASES_URL,
     SNOOZE_CHOICES,
     WINDOWS_INSTALLER_URL,
@@ -601,6 +602,16 @@ class WinApp:
         self.flag_btn.clicked.connect(self._on_flag_app)
         ctrl_row.addWidget(self.flag_btn)
         ctrl_row.addStretch(1)
+
+        self.quit_btn = QtWidgets.QPushButton("&Quit")
+        self.quit_btn.setToolTip("Stop monitoring and exit Focus Guard (Ctrl+Q)")
+        _set_accessible(
+            self.quit_btn,
+            name="Quit Focus Guard",
+            description="Stop monitoring and exit Focus Guard",
+        )
+        self.quit_btn.clicked.connect(self._on_quit_clicked)
+        ctrl_row.addWidget(self.quit_btn)
         self._update_app_buttons()
         root.addLayout(ctrl_row)
 
@@ -754,6 +765,23 @@ class WinApp:
         self.startup_heading = QtWidgets.QLabel(SETTINGS_HEADING_STARTUP)
         self.startup_heading.setObjectName("fgHintTitle")
         pop_layout.addWidget(self.startup_heading)
+        self.close_to_tray_chk = QtWidgets.QCheckBox(
+            "Clos&e window hides to tray"
+        )
+        self.close_to_tray_chk.setChecked(self._close_to_tray_enabled())
+        self.close_to_tray_chk.setToolTip(
+            "When off, the window close button exits Focus Guard instead of "
+            "hiding to the tray"
+        )
+        _set_accessible(
+            self.close_to_tray_chk,
+            name="Close window hides to tray",
+            description="Keep Focus Guard running in the tray when the window is closed; off means closing quits",
+        )
+        self.close_to_tray_chk.toggled.connect(
+            self._on_close_to_tray_toggled
+        )
+        pop_layout.addWidget(self.close_to_tray_chk)
         self.autostart_label = QtWidgets.QLabel(
             diagnostics.autostart_status_text(
                 diagnostics.autostart_enabled(platform_name="win32")
@@ -906,6 +934,7 @@ class WinApp:
                 self.snooze_combo,
                 self.trust_btn,
                 self.flag_btn,
+                self.quit_btn,
                 self.summary_btn,
                 self.manage_btn,
                 self.updates_btn,
@@ -954,7 +983,7 @@ class WinApp:
 
         if start_minimized and self._tray is not None:
             self._set_feedback(
-                "Minimized to tray — Focus Guard is still monitoring",
+                MINIMIZED_TO_TRAY_MESSAGE,
                 FEEDBACK_INFO,
             )
         else:
@@ -1121,10 +1150,7 @@ class WinApp:
 
     def _hide_to_tray(self):
         self.win.hide()
-        self._set_feedback(
-            "Minimized to tray — Focus Guard is still monitoring",
-            FEEDBACK_INFO,
-        )
+        self._set_feedback(MINIMIZED_TO_TRAY_MESSAGE, FEEDBACK_INFO)
         self._update_tray_labels()
 
     def _show_window(self):
@@ -1139,8 +1165,27 @@ class WinApp:
         else:
             self._show_window()
 
+    def _close_to_tray_enabled(self):
+        value = self._settings.get("close_to_tray", True)
+        return value if isinstance(value, bool) else True
+
+    def _on_close_to_tray_toggled(self, checked):
+        value = bool(checked)
+        persisted = self._persist_setting("close_to_tray", value)
+        if persisted:
+            self._set_feedback(
+                "Window close hides to tray"
+                if value
+                else "Window close quits Focus Guard",
+                FEEDBACK_SUCCESS,
+            )
+
     def _handle_close_event(self):
-        if not self._quitting and self._tray is not None:
+        if (
+            not self._quitting
+            and self._tray is not None
+            and self._close_to_tray_enabled()
+        ):
             self._hide_to_tray()
             return True
         return False
@@ -1212,6 +1257,9 @@ class WinApp:
             return
         if self._tray is not None:
             self._hide_to_tray()
+
+    def _on_quit_clicked(self, *_args):
+        self._accel_quit()
 
     def _accel_quit(self):
         self._quitting = True

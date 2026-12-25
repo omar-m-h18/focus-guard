@@ -32,6 +32,7 @@ class TestSettings(unittest.TestCase):
             "show_nudge_card": False,
             "first_run_hint_dismissed": True,
             "tutorial_completed_version": 1,
+            "close_to_tray": False,
             "locale": "ar",
         }
         settings.save_settings(data, self.path)
@@ -217,6 +218,7 @@ class TestSettings(unittest.TestCase):
                 "show_nudge_card",
                 "first_run_hint_dismissed",
                 "tutorial_completed_version",
+                "close_to_tray",
                 "locale",
             },
         )
@@ -239,6 +241,15 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(
             settings.load_settings(self.path)["tutorial_completed_version"], 1
         )
+
+    def test_close_to_tray_validation(self):
+        self.assertTrue(settings.DEFAULTS["close_to_tray"])
+        self.assertTrue(settings.load_settings(self.path)["close_to_tray"])
+        for bad in ("false", 0, 1, None, []):
+            settings.save_settings({"close_to_tray": bad}, self.path)
+            self.assertTrue(settings.load_settings(self.path)["close_to_tray"])
+        settings.update_settings(self.path, close_to_tray=False)
+        self.assertFalse(settings.load_settings(self.path)["close_to_tray"])
 
 
 if __name__ == "__main__":

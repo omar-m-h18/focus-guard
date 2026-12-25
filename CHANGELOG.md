@@ -9,7 +9,13 @@ All notable changes to **Focus Guard** are documented in this file.
 - **Session elapsed timer**: the hero card now shows `Monitored 0s` / `Monitored 1m` (elapsed time since the first evaluated sample, frozen until monitoring begins) beside the session summary.
 - **Activity-log empty state**: when no activity entries exist yet, a short hint explains that Focus Guard logs changes while it monitors and that Linux needs an X11/Xorg session; it hides automatically once entries arrive and returns after **Clear activity log**.
 
+### Added
+- **Quit button in the window**: both GUIs now show a visible **Quit** button (`_Quit` / `&Quit`) in the primary control row — always visible, including Compact HUD — that runs the same clean shutdown as `Ctrl+Q` and tray Quit (stops monitoring, releases the single-instance lock, removes the tray). Tooltip/accessible name explain it.
+- **`Close window hides to tray` setting** (default on, persisted as `close_to_tray` in `settings.json`): turn it off and the window close button quits Focus Guard cleanly instead of only hiding to the tray. Shown under **Settings → Startup** with a saved-change feedback message.
+- **Clearer minimize-to-tray message**: `Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.`
+
 ### Changed
+- **Quit guidance**: Tutorial page 6 and the tray/quit FAQ now mention the **Quit** button and the new setting; README lists both.
 - **Qt clear mnemonic fix**: renamed `Clear &history` to `Clear activity &log` so the Qt mnemonic does not collide with `Show nudge c&ard` while matching the visible `Clear activity log` label (GTK `_Clear activity log` unchanged).
 
 ## [0.5.0] - 2026-12-24

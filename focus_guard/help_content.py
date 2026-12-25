@@ -74,7 +74,9 @@ TUTORIAL_PAGES = (
     TutorialPage(
         "Tray, quitting, and your data",
         "Closing the window hides Focus Guard in the tray while it keeps monitoring. "
-        "Quit (or Ctrl+Q) stops it. Everything is stored locally and nothing is sent over the network. "
+        "Click Quit in the window (or press Ctrl+Q) to stop it completely; turn off "
+        "'Close window hides to tray' in Settings if you want the window close button to quit. "
+        "Everything is stored locally and nothing is sent over the network. "
         "Find Tutorial, FAQ, Keyboard shortcuts, Documentation, What's new, and About under Help, or press F1 for the tutorial.",
     ),
 )
@@ -97,7 +99,7 @@ FAQ_ITEMS = (
     ),
     FaqItem(
         "Why does closing the window keep Focus Guard running?",
-        "Closing hides Focus Guard in the system tray so monitoring continues. Use Quit (or Ctrl+Q) to stop it completely.",
+        "Closing hides Focus Guard in the system tray so monitoring continues. Use Quit in the window, the tray menu's Quit, or Ctrl+Q to stop it completely. Turn off 'Close window hides to tray' in Settings to make the window close button quit instead.",
     ),
     FaqItem(
         "Does Focus Guard use the internet?",

@@ -21,10 +21,17 @@ DEFAULTS = {
     "show_nudge_card": True,
     "first_run_hint_dismissed": False,
     "tutorial_completed_version": 0,
+    "close_to_tray": True,
     "locale": "en",
 }
 
-_BOOL_KEYS = ("sound", "notify", "show_nudge_card", "first_run_hint_dismissed")
+_BOOL_KEYS = (
+    "sound",
+    "notify",
+    "show_nudge_card",
+    "first_run_hint_dismissed",
+    "close_to_tray",
+)
 
 
 def _valid_task(value):

@@ -42,6 +42,9 @@ ACTIVITY_EMPTY_TEXT = (
 SETTINGS_HEADING_ALERTS = "Alerts"
 SETTINGS_HEADING_STARTUP = "Startup"
 SETTINGS_HEADING_TIPS = "Tips & Help"
+MINIMIZED_TO_TRAY_MESSAGE = (
+    "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit."
+)
 FEEDBACK_INFO = "info"
 FEEDBACK_SUCCESS = "success"
 FEEDBACK_WARNING = "warning"

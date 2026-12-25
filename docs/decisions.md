@@ -298,3 +298,25 @@ Status values: `accepted`, `superseded`, `deferred`, `rejected`.
   version, About, Help, tutorial/FAQ/changelog, shortcuts, feedback severity,
   summary dialog, first-run tour, settings persistence. Released as `v0.5.0`
   (`CHANGELOG.md` section `[0.5.0]`); `docs/decisions.md` is this log.
+
+## D-2026-12-26-quit-affordance — Visible Quit button and optional close-to-quit behavior
+
+- **Status:** accepted
+- **Context:** Closing the window hides to the tray whenever a tray exists, and
+  the only ways to exit were the tray menu Quit or `Ctrl+Q`. Users who closed the
+  window accidentally had no obvious in-window way to stop the app and reported
+  resorting to the Task Manager.
+- **Decision:** Add a visible **Quit** button in the always-visible primary
+  control row (including Compact HUD) in both GUIs, using the same clean quit
+  path as `Ctrl+Q` / tray Quit. Add persisted `close_to_tray` (default `True`)
+  with a **Close window hides to tray** toggle under **Settings → Startup**;
+  when off, the window close button quits cleanly. Clarify the tray-minimize
+  message and tutorial/FAQ text to point at Quit / Ctrl+Q.
+- **Alternatives:** Make close always quit (rejected: breaks tray-first
+  workflow for users who expect minimize-to-tray); confirmation modal on close
+  (rejected: extra friction/repetition); only tray menu (existing behavior
+  caused the problem).
+- **Consequences:** Minimal UI addition, no new network/permissions, compatible
+  settings (missing key defaults to hiding to tray). Tests cover Quit shutdown,
+  close behavior with setting on/off, persistence validation, mnemonic sets,
+  and copy updates.

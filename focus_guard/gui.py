@@ -63,6 +63,7 @@ from .session import (  # noqa: E402
     GRACE_CHOICES,
     MAX_ITEMS,
     LINUX_DEB_URL,
+    MINIMIZED_TO_TRAY_MESSAGE,
     RELEASES_URL,
     SETTINGS_HEADING_ALERTS,
     SETTINGS_HEADING_STARTUP,
@@ -596,6 +597,18 @@ class App:
         )
         self.flag_btn.connect("clicked", self._on_flag_app)
         ctrl_box.pack_start(self.flag_btn, False, False, 0)
+
+        self.quit_btn = Gtk.Button.new_with_mnemonic("_Quit")
+        self.quit_btn.set_tooltip_text(
+            "Stop monitoring and exit Focus Guard (Ctrl+Q)"
+        )
+        _set_accessible(
+            self.quit_btn,
+            name="Quit Focus Guard",
+            description="Stop monitoring and exit Focus Guard",
+        )
+        self.quit_btn.connect("clicked", self._on_quit_clicked)
+        ctrl_box.pack_end(self.quit_btn, False, False, 0)
         self._update_app_buttons()
         vbox.pack_start(ctrl_box, False, False, 0)
 
@@ -770,6 +783,23 @@ class App:
         self.startup_heading.set_can_focus(False)
         _add_style_class(self.startup_heading, "fg-hint-title")
         pop_box.pack_start(self.startup_heading, False, False, 0)
+        self.close_to_tray_chk = Gtk.CheckButton.new_with_mnemonic(
+            "Clos_e window hides to tray"
+        )
+        self.close_to_tray_chk.set_active(self._close_to_tray_enabled())
+        self.close_to_tray_chk.set_tooltip_text(
+            "When off, the window close button exits Focus Guard instead of "
+            "hiding to the tray"
+        )
+        _set_accessible(
+            self.close_to_tray_chk,
+            name="Close window hides to tray",
+            description="Keep Focus Guard running in the tray when the window is closed; off means closing quits",
+        )
+        self.close_to_tray_chk.connect(
+            "toggled", self._on_close_to_tray_toggled
+        )
+        pop_box.pack_start(self.close_to_tray_chk, False, False, 0)
         self.autostart_label = Gtk.Label(
             label=diagnostics.autostart_status_text(
                 diagnostics.autostart_enabled()
@@ -944,7 +974,7 @@ class App:
         win.connect("destroy", self._on_destroy)
         if start_minimized and self._tray is not None:
             self._set_feedback(
-                "Minimized to tray — Focus Guard is still monitoring",
+                MINIMIZED_TO_TRAY_MESSAGE,
                 FEEDBACK_INFO,
             )
         else:
@@ -1204,7 +1234,7 @@ class App:
     def _hide_to_tray(self):
         """Hide the main window to the tray and inform the user."""
         self.win.hide()
-        self._set_feedback("Minimized to tray — Focus Guard is still monitoring", FEEDBACK_INFO)
+        self._set_feedback(MINIMIZED_TO_TRAY_MESSAGE, FEEDBACK_INFO)
         self._update_tray_labels()
 
     def _show_window(self):
@@ -1363,9 +1393,27 @@ class App:
             return bool(focus_card())
         return False
 
+    def _close_to_tray_enabled(self):
+        value = self._settings.get("close_to_tray", True)
+        return value if isinstance(value, bool) else True
+
+    def _on_close_to_tray_toggled(self, btn):
+        value = bool(btn.get_active())
+        persisted = self._persist_setting("close_to_tray", value)
+        if persisted:
+            self._set_feedback(
+                "Window close hides to tray"
+                if value
+                else "Window close quits Focus Guard",
+                FEEDBACK_SUCCESS,
+            )
+
+    def _on_quit_clicked(self, *_args):
+        self._on_destroy()
+
     def _on_delete_event(self, *_args):
-        """Hide to tray on window close when a tray icon is active."""
-        if self._tray is not None:
+        """Hide to tray on window close when enabled and a tray is active."""
+        if self._tray is not None and self._close_to_tray_enabled():
             self._hide_to_tray()
             return True
         return False

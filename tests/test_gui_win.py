@@ -209,7 +209,7 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(app.win.isVisible())
         self.assertEqual(
             app.feedback.text(),
-            "Minimized to tray — Focus Guard is still monitoring",
+            "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.",
         )
         self.assertTrue(app._sample_timer.isActive())
         self.assertFalse(app._stopped)
@@ -1050,7 +1050,7 @@ class TestWinApp(unittest.TestCase):
         self.assertFalse(app._stopped)
         self.assertEqual(
             app.feedback.text(),
-            "Minimized to tray — Focus Guard is still monitoring",
+            "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.",
         )
         self.assertEqual(app._tray_show_action.text(), "Show Window")
 
@@ -1573,6 +1573,8 @@ class TestWinApp(unittest.TestCase):
             app.show_hint_btn,
             app.expander_btn,
             app.clear_btn,
+            app.quit_btn,
+            app.close_to_tray_chk,
         ]
         seen = {}
         for widget in controls:
@@ -1582,7 +1584,7 @@ class TestWinApp(unittest.TestCase):
             self.assertNotIn(letter, seen, f"{letter}: {text} vs {seen.get(letter)}")
             seen[letter] = text
         self.assertEqual(
-            set(seen), set("gcpbtfymusnaovil")
+            set(seen), set("gcpbtfymusnaovilqe")
         )
 
         labels = {
@@ -1827,6 +1829,60 @@ class TestWinApp(unittest.TestCase):
         app.items.clear()
         app._update_log_empty_state()
         self.assertFalse(app.log_empty_label.isHidden())
+
+    def test_quit_button_stops_cleanly(self):
+        app, _ = self._make_app(tray_available=True)
+        self.assertEqual(app.quit_btn.text(), "&Quit")
+        self.assertEqual(
+            app.quit_btn.toolTip(),
+            "Stop monitoring and exit Focus Guard (Ctrl+Q)",
+        )
+        self.assertEqual(app.quit_btn.accessibleName(), "Quit Focus Guard")
+        with mock.patch.object(QtWidgets.QApplication, "quit") as quit_mock:
+            app.quit_btn.click()
+        self.assertTrue(app._stopped)
+        self.assertTrue(app._quitting)
+        quit_mock.assert_called_once()
+
+    def test_close_to_tray_setting_controls_window_close(self):
+        settings_path = os.path.join(tempfile.mkdtemp(), "settings.json")
+        app, _ = self._make_app(
+            tray_available=True, settings_path=settings_path
+        )
+        self.addCleanup(
+            lambda: os.path.isdir(os.path.dirname(settings_path))
+            and __import__("shutil").rmtree(
+                os.path.dirname(settings_path), ignore_errors=True
+            )
+        )
+        chk = app.close_to_tray_chk
+        self.assertEqual(chk.text(), "Clos&e window hides to tray")
+        self.assertTrue(chk.isChecked())
+        self.assertTrue(app._close_to_tray_enabled())
+        app.win.close()
+        self.assertFalse(app.win.isVisible())
+        self.assertFalse(app._stopped)
+        self.assertEqual(app.feedback.text(), "Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.")
+
+        chk.setChecked(False)
+        self.assertFalse(app._close_to_tray_enabled())
+        self.assertEqual(app.feedback.text(), "Window close quits Focus Guard")
+        with open(settings_path, encoding="utf-8") as fh:
+            self.assertFalse(json.load(fh)["close_to_tray"])
+        with mock.patch.object(QtWidgets.QApplication, "quit"):
+            app.win.close()
+        self.assertTrue(app._stopped)
+
+        # A saved close_to_tray=False starts with the option unchecked and quits on close.
+        other, _ = self._make_app(
+            tray_available=True,
+            settings={"close_to_tray": False},
+        )
+        self.assertFalse(other.close_to_tray_chk.isChecked())
+        self.assertFalse(other._close_to_tray_enabled())
+        with mock.patch.object(QtWidgets.QApplication, "quit"):
+            other.win.close()
+        self.assertTrue(other._stopped)
 
     def test_feedback_severity_property_and_accessible_description(self):
         app, _ = self._make_app()
