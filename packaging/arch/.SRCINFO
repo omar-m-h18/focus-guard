@@ -1,6 +1,6 @@
 pkgbase = focus-guard
 	pkgdesc = Offline, privacy-first Linux/X11 task-drift monitor
-	pkgver = 0.5.0
+	pkgver = 0.5.1
 	pkgrel = 1
 	url = https://github.com/omar-m-h18/focus-guard
 	arch = any
@@ -20,6 +20,6 @@ pkgbase = focus-guard
 	depends = zenity
 	depends = sound-theme-freedesktop
 	optdepends = libayatana-appindicator: system tray icon support
-	source = focus-guard-0.5.0.tar.gz::https://github.com/omar-m-h18/focus-guard/archive/refs/tags/v0.5.0.tar.gz
+	source = focus-guard-0.5.1.tar.gz::https://github.com/omar-m-h18/focus-guard/archive/refs/tags/v0.5.1.tar.gz
 	sha256sums = 9f9a70a4fdd064e4d8d7ef3c1f29041a73bec677b4f6cdca1f26a5a05ea942c3
 pkgname = focus-guard

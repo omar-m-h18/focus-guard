@@ -15,6 +15,18 @@ class ReleaseNotes:
 
 CHANGELOG_ENTRIES = (
     ReleaseNotes(
+        "0.5.1",
+        "2026-12-26",
+        (
+            "Visible Quit button in the window (always visible, including Compact HUD) — same clean shutdown as Ctrl+Q and tray Quit.",
+            "New Settings → Startup option 'Close window hides to tray' (on by default); turn it off so the window close button quits Focus Guard cleanly.",
+            "Clearer minimize-to-tray message: 'Minimized to tray — still monitoring. Click Quit or press Ctrl+Q to exit.' Tutorial/FAQ updated.",
+            "Settings grouped under Alerts / Startup / Tips & Help, with an Autostart: On/Off status line.",
+            "Hero card shows a session elapsed timer (Monitored Ns/Nm); activity log shows a friendly empty state (with the X11/Xorg note on Linux).",
+            "Qt Clear activity log mnemonic fixed to match the renamed label without colliding with Show nudge card.",
+        ),
+    ),
+    ReleaseNotes(
         "0.5.0",
         "2026-12-24",
         (
