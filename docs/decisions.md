@@ -320,3 +320,31 @@ Status values: `accepted`, `superseded`, `deferred`, `rejected`.
   settings (missing key defaults to hiding to tray). Tests cover Quit shutdown,
   close behavior with setting on/off, persistence validation, mnemonic sets,
   and copy updates.
+
+## D-2026-12-26-workflow-and-docs — Single workflow playbook + release-time in-app changelog
+
+- **Status:** accepted
+- **Context:** Work spans repeated multi-phase efforts and fresh chat
+  sessions. The repo had no single documented workflow for how to make a
+  change, keep repo and in-app documentation in sync, verify, release, and
+  resume from another chat. `AGENTS.md` is focused on implementation
+  constraints and gotchas.
+- **Decision:** Add `docs/workflow.md` as the single playbook covering the
+  fresh-chat checklist, standard change workflow, documentation update matrix,
+  verification commands (including PySide6 staging), release bump list and
+  post-tag Arch checksum, tag immutability, external-action rules, docs map,
+  and remaining roadmap. In-app docs stay in `help_content.py` (Tutorial/FAQ/
+  shortcuts), `changelog.py` (condensed release notes), and `diagnostics.py`;
+  during development update repo `CHANGELOG.md` under `[Unreleased]`, and in
+  the release commit prepend the new `ReleaseNotes` entry to
+  `focus_guard/changelog.py`. `AGENTS.md` points to the workflow and carries
+  the current state.
+- **Alternatives:** Keep workflow only in chat/plan files (rejected: not
+  visible to README readers or fresh chats); auto-generate in-app changelog
+  from `CHANGELOG.md` at runtime (rejected: packaging/runtime parsing and
+  freezing complexity; a small pure data module is simpler and testable).
+- **Consequences:** New/updated user-visible behavior must update README +
+  repo CHANGELOG + tests (+ `help_content.py` when the in-app explanation
+  changes); releases must also bump listed version spots and add the in-app
+  changelog entry. Long plans remain outside the repo under
+  `/home/omar/.opencode/plan/focus-guard-*.md` and are linked from the workflow.

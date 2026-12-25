@@ -2,6 +2,11 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Development workflow documented**: added `docs/workflow.md` — the single playbook covering the fresh-chat checklist, standard change workflow, documentation update matrix (repo + in-app), verification commands (including PySide6 staging for Qt tests), release bump checklist and 8-asset verification, post-tag Arch checksum rule, tag immutability, external-action rules, documentation map, and remaining roadmap. `AGENTS.md` now points to it and records the current state; `docs/decisions.md` gained `D-2026-12-26-workflow-and-docs`; README project layout/verification links it.
+
 ## [0.5.1] - 2026-12-26
 
 ### Added

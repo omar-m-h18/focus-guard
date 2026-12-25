@@ -261,6 +261,11 @@ focus-guard rules {list,trust,flag,trust-keyword,flag-keyword,remove}
 | `focus_guard/cli.py` | CLI (`start`, `status`, `log`, `summary`, `rules`) |
 | `focus_guard/gui.py` | GTK3 desktop window (Linux), Compact HUD, dialogs, nudge card, and system tray; dispatches to `gui_win` on Windows |
 | `focus_guard/gui_win.py` | PySide6 (Qt6) desktop window (Windows), tray, nudge card, and toast integration |
+| `focus_guard/help_content.py` | In-app Tutorial pages, FAQ, keyboard shortcuts, and help links (Help menu / `F1`) |
+| `focus_guard/changelog.py` | In-app release history shown by **Help → Changelog…** and About |
+| `focus_guard/diagnostics.py` | Version, platform, data folder, autostart status, and redacted Copy diagnostics |
+| `docs/workflow.md` | Development, documentation, and release workflow playbook (start here to contribute) |
+| `docs/decisions.md` | Append-only engineering decision log |
 | `packaging/build-deb.sh` | Builds `dist/focus-guard_<ver>_all.deb` |
 | `packaging/arch/PKGBUILD` | Arch / CachyOS package definition |
 | `packaging/win/` | PyInstaller spec (`focus-guard-gui.exe` + `focus-guard.exe`) and Inno Setup per-user installer |
@@ -304,6 +309,10 @@ py -m venv .venv
 </details>
 
 ### Verification
+
+See [`docs/workflow.md`](docs/workflow.md) for the complete change/release workflow
+(documentation update matrix, release bump checklist, tag/asset/checksum steps) and
+[`docs/decisions.md`](docs/decisions.md) for why decisions were made.
 
 ```bash
 # Linux
