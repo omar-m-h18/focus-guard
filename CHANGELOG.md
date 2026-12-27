@@ -2,13 +2,11 @@
 
 All notable changes to **Focus Guard** are documented in this file.
 
-## [Unreleased]
+## [0.5.2] - 2026-12-28
 
 ### Added
 - **One-click Trust keyword**: when a built-in distraction or flagged keyword blocks the window, both GUIs now show a contextual **Trust keyword "…"** button next to the disabled Trust button (`Trust _keyword` / `Trust &keyword`). Clicking it adds the keyword to `trusted_keywords`, removes any matching `flagged_keywords` entry, re-evaluates to ON TASK, and registers the action with **Undo** (`Ctrl+Z`). It is hidden when no keyword blocker is active.
 - **Undo for Trust / Flag**: after a Trust this app or Flag as distraction click, both GUIs show a contextual **Undo** button in the secondary bar (and bind `Ctrl+Z`) that restores the rules snapshot from before the action, including reversing an opposite rule (`flagged_apps` ↔ `trusted_apps`). The undo is transactional (`RuleStore.restore`), cleared by any rule change in **Manage rules…**, and reports `Undone: …` / `Nothing to undo` / `Couldn't save rules — …`.
-
-### Added
 - **Unsaved-goal guard on Quit**: window **Quit**, `Ctrl+Q`, tray **Quit**, and closing the window when **Close window hides to tray** is off now ask **Discard and quit / Cancel** when the goal field has unapplied edits. Cancel (or `Esc`) keeps the window and text and shows `Unsaved goal — press Set Goal to apply or Esc to revert`; OS session-end/installer shutdown never prompts.
 
 ### Changed

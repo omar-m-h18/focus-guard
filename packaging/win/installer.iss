@@ -1,7 +1,7 @@
 ; Inno Setup script for Focus Guard (per-user Windows installer)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.1"
+  #define MyAppVersion "0.5.2"
 #endif
 
 #define MyAppName "Focus Guard"

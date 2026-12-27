@@ -1,6 +1,6 @@
 # Focus Guard — Development, Documentation & Release Workflow
 
-Last updated: **2026-12-26** · Current release: **v0.5.1**
+Last updated: **2026-12-28** · Current release: **v0.5.2**
 
 This is the single playbook for how Focus Guard changes are planned, built,
 verified, documented, released, and resumed in a fresh chat/session. It
@@ -49,7 +49,7 @@ git log --oneline -8
 gh run list --limit 5
 ```
 
-**Current state (2026-12-26):** `v0.5.1` is the latest release (8 assets,
+**Current state (2026-12-28):** `v0.5.2` is the latest release (8 assets,
 stable download aliases work, CI green on Linux + Windows). `main` is clean
 apart from the post-tag Arch checksum commit (`chore: update Arch package
 checksum for vX.Y.Z tarball`). Next planned feature: **B7 + D7 — EN/AR
@@ -347,4 +347,6 @@ Wayland guidance, stable download aliases), `0.4.1` (review fixes),
 `0.5.0` (dashboard version/Help/About, 6-page Tutorial, offline FAQ, shortcuts,
 in-app Changelog, summary dialog, feedback severity, decision log),
 `0.5.1` (Settings grouping/autostart status, elapsed timer, log empty state,
-visible **Quit** button, `close_to_tray` setting, clearer minimize message).
+visible **Quit** button, `close_to_tray` setting, clearer minimize message),
+`0.5.2` (Trust keyword quick action, Undo for Trust/Flag/Trust keyword with
+`Ctrl+Z`, unsaved-goal quit guard, workflow playbook documented).

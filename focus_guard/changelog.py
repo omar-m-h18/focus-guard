@@ -15,6 +15,16 @@ class ReleaseNotes:
 
 CHANGELOG_ENTRIES = (
     ReleaseNotes(
+        "0.5.2",
+        "2026-12-28",
+        (
+            "One-click Trust keyword button when a built-in distraction or flagged keyword blocks the window; Trust this app stays disabled and the keyword block is explained.",
+            "Undo for Trust/Flag and Trust keyword actions — contextual Undo button plus Ctrl+Z restores the previous rules; Manage Rules changes clear the pending undo.",
+            "Unsaved-goal guard on Quit: Quit button, Ctrl+Q, tray Quit, and window close (with close-to-tray off) ask Discard and quit / Cancel when the goal field has unapplied edits.",
+            "Development workflow playbook documented in docs/workflow.md; decision log entries added.",
+        ),
+    ),
+    ReleaseNotes(
         "0.5.1",
         "2026-12-26",
         (
