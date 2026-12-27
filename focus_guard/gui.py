@@ -298,6 +298,7 @@ class App:
         self._session_elapsed_sec = 0.0
         self._last_eval_ts = None
         self._last_log_key = None
+        self._rule_undo = None
         self._tray_show_item = None
         self._tray_pause_item = None
         self._tray_snooze_item = None
@@ -314,12 +315,13 @@ class App:
         accel = Gtk.AccelGroup()
         win.add_accel_group(accel)
         for spec, cb in (
-            ("<Control>q", self._on_destroy),
+            ("<Control>q", self._request_quit),
             ("<Control>l", self._accel_focus_goal),
             ("<Control>p", self._accel_toggle_pause),
             ("<Control>b", self._accel_toggle_break),
             ("<Control>m", self._accel_toggle_compact),
             ("<Control><Shift>n", self._accel_focus_nudge),
+            ("<Control>z", self._accel_undo_rule),
             ("Escape", self._accel_escape_hide),
             ("F1", self._accel_show_tutorial),
         ):
@@ -598,6 +600,20 @@ class App:
         self.flag_btn.connect("clicked", self._on_flag_app)
         ctrl_box.pack_start(self.flag_btn, False, False, 0)
 
+        self.trust_keyword_btn = Gtk.Button.new_with_mnemonic("Trust _keyword")
+        self.trust_keyword_btn.set_no_show_all(True)
+        self.trust_keyword_btn.hide()
+        self.trust_keyword_btn.set_tooltip_text(
+            "Trust the blocking keyword so it no longer counts as a distraction"
+        )
+        _set_accessible(
+            self.trust_keyword_btn,
+            name="Trust keyword",
+            description="Add the blocking keyword to trusted keywords",
+        )
+        self.trust_keyword_btn.connect("clicked", self._on_trust_keyword)
+        ctrl_box.pack_start(self.trust_keyword_btn, False, False, 0)
+
         self.quit_btn = Gtk.Button.new_with_mnemonic("_Quit")
         self.quit_btn.set_tooltip_text(
             "Stop monitoring and exit Focus Guard (Ctrl+Q)"
@@ -652,6 +668,20 @@ class App:
         updates_btn.connect("clicked", self._on_open_updates)
         fb_row.pack_start(updates_btn, False, False, 0)
         self.updates_btn = updates_btn
+
+        self.undo_btn = Gtk.Button(label="Undo")
+        self.undo_btn.set_tooltip_text(
+            "Undo the last Trust or Flag rule change (Ctrl+Z)"
+        )
+        self.undo_btn.set_no_show_all(True)
+        self.undo_btn.hide()
+        _set_accessible(
+            self.undo_btn,
+            name="Undo last rule change",
+            description="Restore rules from before the last Trust or Flag action",
+        )
+        self.undo_btn.connect("clicked", self._on_undo_rule)
+        fb_row.pack_start(self.undo_btn, False, False, 0)
 
         # help menu (secondary bar)
         self.help_btn = Gtk.MenuButton.new()
@@ -1106,7 +1136,7 @@ class App:
             menu.append(snooze_item)
 
             quit_item = Gtk.MenuItem(label="Quit")
-            quit_item.connect("activate", self._on_destroy)
+            quit_item.connect("activate", self._request_quit)
             menu.append(quit_item)
 
             self._tray_show_item = show_item
@@ -1371,6 +1401,45 @@ class App:
             return bool(visible)
         return bool(getattr(nudge, "visible", False))
 
+    def _set_rule_undo(self, snapshot, label, reset_to_on_task):
+        self._rule_undo = {
+            "snapshot": snapshot,
+            "label": label,
+            "reset_to_on_task": bool(reset_to_on_task),
+        }
+        self.undo_btn.set_tooltip_text(f"Undo: {label} (Ctrl+Z)")
+        _set_accessible(
+            self.undo_btn,
+            name="Undo last rule change",
+            description=f"Undo rule change: {label}",
+        )
+        self.undo_btn.set_no_show_all(True)
+        self.undo_btn.show_all()
+
+    def _clear_rule_undo(self):
+        self._rule_undo = None
+        self.undo_btn.hide()
+
+    def _accel_undo_rule(self, *_args):
+        return self._on_undo_rule()
+
+    def _on_undo_rule(self, *_args):
+        undo = getattr(self, "_rule_undo", None)
+        if not undo:
+            self._set_feedback("Nothing to undo", FEEDBACK_INFO)
+            return False
+        label = undo.get("label", "rule change")
+        try:
+            self.rules.restore(undo["snapshot"])
+        except (OSError, ValueError) as exc:
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
+            return False
+        self._clear_rule_undo()
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=False)
+        self._set_feedback(f"Undone: {label}", FEEDBACK_SUCCESS)
+        return True
+
     def _accel_escape_hide(self, *_args):
         if self._has_unsaved_goal_edit():
             self.task_entry.set_text(self.task_keywords)
@@ -1408,13 +1477,60 @@ class App:
                 FEEDBACK_SUCCESS,
             )
 
-    def _on_quit_clicked(self, *_args):
+    def _confirm_discard_goal_edit(self):
+        """Ask before quitting with an unsaved goal edit; True = discard & quit."""
+        dialog = Gtk.Dialog(
+            title="Unsaved goal change",
+            transient_for=self.win,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dialog.set_default_size(420, -1)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Discard and quit", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        content = dialog.get_content_area()
+        content.set_border_width(12)
+        label = Gtk.Label(
+            label=(
+                "Your typed goal hasn't been applied.\n"
+                "Press Set Goal to apply it, or discard it and quit."
+            )
+        )
+        label.set_line_wrap(True)
+        label.set_xalign(0.0)
+        content.pack_start(label, False, False, 0)
+        dialog.show_all()
+        response = dialog.run()
+        dialog.destroy()
+        return response == Gtk.ResponseType.ACCEPT
+
+    def _cancel_quit_with_unsaved_goal(self):
+        self._set_feedback(
+            "Unsaved goal — press Set Goal to apply or Esc to revert",
+            FEEDBACK_WARNING,
+        )
+        self.task_entry.grab_focus()
+
+    def _request_quit(self, *_args):
+        """Quit path that guards an unsaved goal edit before shutting down."""
+        if self._stopped:
+            return True
+        if self._has_unsaved_goal_edit() and not self._confirm_discard_goal_edit():
+            self._cancel_quit_with_unsaved_goal()
+            return False
         self._on_destroy()
+        return True
+
+    def _on_quit_clicked(self, *_args):
+        self._request_quit()
 
     def _on_delete_event(self, *_args):
         """Hide to tray on window close when enabled and a tray is active."""
         if self._tray is not None and self._close_to_tray_enabled():
             self._hide_to_tray()
+            return True
+        if self._has_unsaved_goal_edit() and not self._confirm_discard_goal_edit():
+            self._cancel_quit_with_unsaved_goal()
             return True
         return False
 
@@ -1576,8 +1692,8 @@ class App:
         if blocker:
             hint = (
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
-                "override it. Use Manage rules to trust the keyword or "
-                "change your goal."
+                "override it. Use Trust keyword (or Manage rules) to trust "
+                "the keyword, or change your goal."
             )
             self.trust_btn.set_tooltip_text(hint)
             _set_accessible(
@@ -1585,6 +1701,23 @@ class App:
                 name=f"Trust this app blocked by keyword {blocker}",
                 description=hint,
             )
+            self.trust_keyword_btn.set_label(
+                f'Trust _keyword "{blocker}"'
+            )
+            self.trust_keyword_btn.set_tooltip_text(
+                f"Trust keyword '{blocker}' so it no longer counts as a "
+                "distraction (undo with Ctrl+Z)"
+            )
+            _set_accessible(
+                self.trust_keyword_btn,
+                name=f"Trust keyword {blocker}",
+                description=(
+                    f"Add keyword '{blocker}' to trusted keywords so it no "
+                    "longer blocks trust"
+                ),
+            )
+            self.trust_keyword_btn.set_no_show_all(True)
+            self.trust_keyword_btn.show_all()
         else:
             self.trust_btn.set_tooltip_text(
                 "Always treat the active application as on-task"
@@ -1593,6 +1726,7 @@ class App:
                 self.trust_btn,
                 description="Trust the currently active application",
             )
+            self.trust_keyword_btn.hide()
         self.trust_btn.set_sensitive(has_app and not blocker)
         self.flag_btn.set_sensitive(has_app)
 
@@ -2116,8 +2250,8 @@ class App:
         if blocker:
             self._set_feedback(
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
-                "override it. Use Manage rules to trust the keyword or "
-                "change your goal.",
+                "override it. Use Trust keyword (or Manage rules) to trust "
+                "the keyword, or change your goal.",
                 FEEDBACK_WARNING,
             )
             return False
@@ -2129,6 +2263,7 @@ class App:
         if not app_name:
             self._set_feedback("No active app to trust", FEEDBACK_ERROR)
             return False
+        snapshot = self.rules.list_rules()
         try:
             self.rules.remove_rule("flagged_apps", app_name)
             self.rules.trust_app(app_name)
@@ -2136,7 +2271,31 @@ class App:
             self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
             self._update_app_buttons()
             return False
+        self._set_rule_undo(snapshot, f"Trust '{app_name}'", True)
         self._set_feedback(f"Trusted app '{app_name}'", FEEDBACK_SUCCESS)
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=True)
+        return False
+
+    def _on_trust_keyword(self, *_args):
+        if self._stopped:
+            return False
+        blocker = self._current_keyword_blocker()
+        if not blocker:
+            self._set_feedback("No blocking keyword to trust", FEEDBACK_INFO)
+            return False
+        snapshot = self.rules.list_rules()
+        try:
+            self.rules.remove_rule("flagged_keywords", blocker)
+            self.rules.trust_keyword(blocker)
+        except OSError as exc:
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
+            self._update_app_buttons()
+            return False
+        self._set_rule_undo(snapshot, f"Trust keyword '{blocker}'", True)
+        self._set_feedback(
+            f"Trusted keyword '{blocker}'", FEEDBACK_SUCCESS
+        )
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
         return False
@@ -2146,6 +2305,7 @@ class App:
         if not app_name:
             self._set_feedback("No active app to flag", FEEDBACK_ERROR)
             return
+        snapshot = self.rules.list_rules()
         try:
             self.rules.remove_rule("trusted_apps", app_name)
             self.rules.flag_app(app_name)
@@ -2153,6 +2313,7 @@ class App:
             self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
             self._update_app_buttons()
             return
+        self._set_rule_undo(snapshot, f"Flag '{app_name}'", False)
         self._set_feedback(
             f"Flagged app '{app_name}' as distraction", FEEDBACK_SUCCESS
         )
@@ -2292,6 +2453,7 @@ class App:
                         rebuild(focus_index=idx)
                         self._update_app_buttons()
                         return
+                    self._clear_rule_undo()
                     set_status(f"Removed rule: {v}")
                     remaining = len(all_entries())
                     if remaining == 0:
@@ -2386,6 +2548,7 @@ class App:
                 rule_entry.grab_focus()
                 return
             rule_entry.set_text("")
+            self._clear_rule_undo()
             set_status(f"Added rule: {val}")
             rebuild(focus_entry=True)
             self._update_app_buttons()

@@ -348,3 +348,76 @@ Status values: `accepted`, `superseded`, `deferred`, `rejected`.
   changes); releases must also bump listed version spots and add the in-app
   changelog entry. Long plans remain outside the repo under
   `/home/omar/.opencode/plan/focus-guard-*.md` and are linked from the workflow.
+
+## D-2026-12-28-rule-undo — Undo for Trust/Flag with transactional RuleStore.restore
+
+- **Status:** accepted
+- **Context:** `Trust this app` and `Flag as distraction` immediately rewrite
+  and persist `rules.json`, including removing the opposite rule. A stray click
+  had no recovery path short of opening **Manage rules…** and manually
+  re-creating the previous rules.
+- **Decision:** Snapshot `rules.list_rules()` before a Trust/Flag action and
+  expose a contextual **Undo** button in the secondary bar plus `Ctrl+Z` in
+  both GUIs. Undo calls new transactional `RuleStore.restore(snapshot)` (same
+  rollback-on-save-failure pattern as `_add_rule`/`remove_rule`), then updates
+  buttons, re-evaluates the last sample without forcing reset, and clears the
+  undo. Any Manage Rules add/remove clears the pending undo so a stale snapshot
+  can never discard newer changes. The button has no mnemonic so existing
+  mnemonic maps stay unchanged; accessibility comes from the accessible name
+  and tooltip (`Undo: <action> (Ctrl+Z)`).
+- **Alternatives:** full undo stack/history (overkill; last action covers the
+  accidental-click case); confirmation dialog before every rule change (too
+  heavy for one-click rules); auto-expire undo after a few seconds (hidden
+  behavior and hard to discover for keyboard users).
+- **Consequences:** One new contextual button/accelerator, no new settings or
+  file format, backward compatible with existing `rules.json`. Tests cover
+  restore round-trip/validation/rollback, Trust and Flag undo in both GUIs,
+  save-failure retention, and clearing undo on Manage Rules changes.
+
+## D-2026-12-28-dirty-goal-quit — Confirm before quitting with an unapplied goal edit
+
+- **Status:** accepted
+- **Context:** Typing a new goal but clicking Quit / `Ctrl+Q` / tray Quit (or
+  closing the window when `close_to_tray` is off) discarded the typed text
+  silently. `Esc` already reverts unapplied edits and **Set Goal** is
+  highlighted when the field is dirty.
+- **Decision:** Both GUIs intercept user-initiated quit paths while the goal
+  field differs from the active goal and ask a small modal dialog
+  (**Cancel** default / **Discard and quit**). Cancel focuses the goal entry
+  and shows `Unsaved goal — press Set Goal to apply or Esc to revert`.
+  Cancelling leaves the text intact. OS session-end / Restart Manager /
+  installer shutdown paths (`_prepare_for_external_shutdown`,
+  `commitDataRequest`) bypass the prompt. No new setting; programmatic
+  `_on_destroy` / `shutdown()` remain unconditional.
+- **Alternatives:** auto-apply the typed goal on quit (surprising behavior
+  change); silently revert (still loses the user's typing without notice);
+  confirm on every quit (extra friction when the field is clean).
+- **Consequences:** GTK `_request_quit` replaces `_on_destroy` for `Ctrl+Q`,
+  tray Quit, and the window Quit button; `_on_delete_event` also consults the
+  guard when it isn't hiding to tray. Qt mirrors with `_request_quit`,
+  `_accel_quit`, `_handle_close_event`; `_confirm_discard_goal_edit` is patched
+  in tests. Tests cover cancel/discard on Quit, Ctrl+Q/tray/close wiring, clean
+  goal skipping the dialog, and window-close with tray off.
+
+## D-2026-12-28-trust-keyword-action — Contextual one-click Trust keyword button
+
+- **Status:** accepted
+- **Context:** Keyword blocks (built-in distractions or flagged keywords)
+  disabled **Trust this app** with the hint to use Manage rules. That required
+  opening the dialog, choosing the rule type, typing the keyword, and adding
+  it — even though the blocking keyword is already named in the `Why:` line
+  and feedback.
+- **Decision:** Show a contextual **Trust keyword "<kw>"** button next to the
+  disabled Trust button only while `keyword_blocker(last_result)` is active.
+  It snapshots rules, removes a matching `flagged_keywords` entry, adds the
+  keyword to `trusted_keywords`, re-evaluates with `reset_to_on_task=True`,
+  reports `Trusted keyword '<kw>'`, and registers the change with the existing
+  Undo snapshot/Ctrl+Z flow. Trust this app stays disabled and evaluator
+  precedence is unchanged. No new setting; no nudge-card button for now.
+- **Alternatives:** add a Trust keyword button to the nudge card too (deferred
+  to keep this small; card hint now says to use the main window button);
+  silently auto-trust the keyword (rejected: hides a real rule change).
+- **Consequences:** GTK/Qt primary control row gains `trust_keyword_btn`
+  (hidden by default; mnemonic `k`, unique in both). Tests cover visibility,
+  click behavior, flagged-keyword replacement, Undo restore, no-blocker
+  feedback, and mnemonic uniqueness.

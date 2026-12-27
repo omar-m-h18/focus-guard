@@ -272,6 +272,58 @@ class TestRuleStore(unittest.TestCase):
                 reloaded2.list_rules()["trusted_apps"], ["xfce4-terminal"]
             )
 
+    def test_restore_snapshot_roundtrip_and_normalization(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            store.trust_app("firefox")
+            store.flag_keyword("reddit")
+            snapshot = store.list_rules()
+
+            store.trust_app("alacritty")
+            store.flag_app("steam")
+            store.trust_keyword("docs")
+            restored = store.restore(snapshot)
+            self.assertEqual(restored, snapshot)
+            self.assertEqual(RuleStore(path).list_rules(), snapshot)
+
+            cleaned = store.restore(
+                {
+                    "trusted_apps": [" Firefox ", "FIREFOX", "", 7],
+                    "flagged_apps": ["Steam"],
+                    "unknown_kind": ["ignored"],
+                }
+            )
+            self.assertEqual(
+                cleaned,
+                {
+                    "trusted_apps": ["7", "firefox"],
+                    "flagged_apps": ["steam"],
+                    "trusted_keywords": [],
+                    "flagged_keywords": [],
+                },
+            )
+            self.assertEqual(RuleStore(path).list_rules(), cleaned)
+
+    def test_restore_rejects_non_dict_and_rolls_back_on_save_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rules.json")
+            store = RuleStore(path)
+            store.trust_app("firefox")
+            before = store.list_rules()
+            with self.assertRaises(ValueError):
+                store.restore(["firefox"])
+            self.assertEqual(store.list_rules(), before)
+
+            with mock.patch(
+                "focus_guard.matcher.os.replace",
+                side_effect=OSError("disk full"),
+            ):
+                with self.assertRaises(OSError):
+                    store.restore({"trusted_apps": ["other"]})
+            self.assertEqual(store.list_rules(), before)
+            self.assertEqual(RuleStore(path).list_rules(), before)
+
     def test_save_calls_fsync(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "rules.json")

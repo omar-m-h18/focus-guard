@@ -1416,7 +1416,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         for txt in mnemonic_texts:
             idx = txt.index("_")
             chars.append(txt[idx + 1].lower())
-        self.assertEqual(len(chars), 19)
+        self.assertEqual(len(chars), 20)
         self.assertEqual(
             set(chars),
             {
@@ -1438,6 +1438,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
                 "h",
                 "q",
                 "e",
+                "k",
             },
         )
         self.assertEqual(self.app.snooze_btn.label, "_Break 5m")
@@ -1540,7 +1541,7 @@ class TestAccessibilityAndKeybindings(_HeadlessGuiMixin, unittest.TestCase):
         self.assertIn((key_q, mods_q), by_key)
         flags_q, cb_q = by_key[(key_q, mods_q)]
         self.assertEqual(flags_q, gui.Gtk.AccelFlags.VISIBLE)
-        self.assertEqual(cb_q, self.app._on_destroy)
+        self.assertEqual(cb_q, self.app._request_quit)
 
         self.assertIn((key_l, mods_l), by_key)
         flags_l, cb_l = by_key[(key_l, mods_l)]
@@ -1787,6 +1788,59 @@ class TestTrustPrecedence(_HeadlessGuiMixin, unittest.TestCase):
         self.assertTrue(self.app.trust_btn.sensitive)
         self.assertNotIn("(blocked)", self.app.trust_btn.label)
 
+    def test_trust_keyword_button_grants_keyword_and_undo_restores(self):
+        sample = self._sample()
+        self.app._on_sample(self.app._generation, sample)
+        self.assertTrue(self.app.trust_keyword_btn.visible)
+        self.assertEqual(
+            self.app.trust_keyword_btn.label, 'Trust _keyword "youtube"'
+        )
+        self.assertEqual(
+            self.app.trust_keyword_btn.get_accessible().name,
+            "Trust keyword youtube",
+        )
+        self.assertIn("Trust keyword", self.app.trust_btn.tooltip_text)
+
+        self.app._on_trust_keyword()
+        rules = self.app.rules.list_rules()
+        self.assertIn("youtube", rules["trusted_keywords"])
+        self.assertEqual(rules["flagged_keywords"], [])
+        self.assertEqual(self.app.feedback.label, "Trusted keyword 'youtube'")
+        self.assertFalse(self.app.trust_keyword_btn.visible)
+        self.assertTrue(self.app.trust_btn.sensitive)
+        self.assertEqual(self.app.hero_state.label, "ON TASK")
+        self.assertIsNotNone(self.app._rule_undo)
+        self.assertTrue(self.app.undo_btn.visible)
+
+        self.assertTrue(self.app._on_undo_rule())
+        self.assertEqual(
+            self.app.rules.list_rules()["trusted_keywords"], []
+        )
+        self.assertEqual(self.app.feedback.label, "Undone: Trust keyword 'youtube'")
+
+    def test_trust_keyword_replaces_flagged_keyword_and_hides_without_blocker(self):
+        self.assertFalse(self.app.trust_keyword_btn.visible)
+        self.app._on_trust_keyword()
+        self.assertEqual(self.app.feedback.label, "No blocking keyword to trust")
+        self.assertFalse(self.app.trust_keyword_btn.visible)
+
+        self.app.rules.flag_keyword("forum")
+        sample = self._sample(
+            title="Off Topic Forum",
+            url=None,
+            proc="firefox",
+            cls="firefox",
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.assertTrue(self.app.trust_keyword_btn.visible)
+        self.assertEqual(
+            self.app.trust_keyword_btn.label, 'Trust _keyword "forum"'
+        )
+        self.app._on_trust_keyword()
+        rules = self.app.rules.list_rules()
+        self.assertEqual(rules["flagged_keywords"], [])
+        self.assertIn("forum", rules["trusted_keywords"])
+
     def test_flagged_keyword_block_disables_trust(self):
         self.app.rules.flag_keyword("forum")
         sample = self._sample(
@@ -1816,6 +1870,84 @@ class TestTrustPrecedence(_HeadlessGuiMixin, unittest.TestCase):
         rules = self.app.rules.list_rules()
         self.assertIn("firefox", rules["trusted_apps"])
         self.assertEqual(rules["flagged_apps"], [])
+
+    def test_trust_undo_restores_rules_and_hides_button(self):
+        sample = self._sample(
+            title="Mozilla Firefox", cls="firefox", proc="firefox", url=None
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.assertFalse(self.app.undo_btn.visible)
+        self.assertIsNone(self.app._rule_undo)
+
+        self.app._on_trust_app()
+        self.assertEqual(
+            self.app.rules.list_rules()["trusted_apps"], ["firefox"]
+        )
+        self.assertTrue(self.app.undo_btn.visible)
+        self.assertIn("Undo: Trust 'firefox'", self.app.undo_btn.tooltip_text)
+        self.assertIn(
+            "Trust 'firefox'", self.app.undo_btn.get_accessible().description
+        )
+
+        self.assertTrue(self.app._on_undo_rule())
+        self.assertEqual(self.app.rules.list_rules()["trusted_apps"], [])
+        self.assertFalse(self.app.undo_btn.visible)
+        self.assertIsNone(self.app._rule_undo)
+        self.assertEqual(self.app.feedback.label, "Undone: Trust 'firefox'")
+        self.assertEqual(
+            RuleStore(self.app.rules.path).list_rules()["trusted_apps"], []
+        )
+
+        # Second undo with nothing pending is a harmless no-op.
+        self.assertFalse(self.app._on_undo_rule())
+        self.assertEqual(self.app.feedback.label, "Nothing to undo")
+
+    def test_flag_undo_restores_opposite_rule(self):
+        self.app.rules.trust_app("firefox")
+        sample = self._sample(
+            title="Mozilla Firefox", cls="firefox", proc="firefox", url=None
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.app._on_flag_app()
+        rules = self.app.rules.list_rules()
+        self.assertEqual(rules["trusted_apps"], [])
+        self.assertEqual(rules["flagged_apps"], ["firefox"])
+        self.assertTrue(self.app.undo_btn.visible)
+
+        self.assertTrue(self.app._accel_undo_rule())
+        restored = self.app.rules.list_rules()
+        self.assertEqual(restored["trusted_apps"], ["firefox"])
+        self.assertEqual(restored["flagged_apps"], [])
+        self.assertEqual(self.app.feedback.label, "Undone: Flag 'firefox'")
+
+    def test_undo_save_failure_keeps_undo_available(self):
+        sample = self._sample(
+            title="Mozilla Firefox", cls="firefox", proc="firefox", url=None
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.app._on_trust_app()
+        self.assertIsNotNone(self.app._rule_undo)
+        with mock.patch.object(
+            self.app.rules,
+            "restore",
+            side_effect=OSError("disk full"),
+        ):
+            self.assertFalse(self.app._on_undo_rule())
+        self.assertIsNotNone(self.app._rule_undo)
+        self.assertTrue(self.app.undo_btn.visible)
+        self.assertIn("Couldn't save rules", self.app.feedback.label)
+
+    def test_manage_rules_changes_clear_pending_undo(self):
+        sample = self._sample(
+            title="Mozilla Firefox", cls="firefox", proc="firefox", url=None
+        )
+        self.app._on_sample(self.app._generation, sample)
+        self.app._on_trust_app()
+        self.assertIsNotNone(self.app._rule_undo)
+        self.app.rules.remove_rule("trusted_apps", "firefox")
+        self.app._clear_rule_undo()
+        self.assertIsNone(self.app._rule_undo)
+        self.assertFalse(self.app.undo_btn.visible)
 
     def test_nudge_copy_is_disabled_for_keyword_block(self):
         sample = self._sample()
@@ -5359,6 +5491,68 @@ class TestHelpChangelogAndTutorial(_HeadlessGuiMixin, unittest.TestCase):
         cbs = [cb for sig, cb in self.app.quit_btn.connected if sig == "clicked"]
         self.assertEqual(len(cbs), 1)
         cbs[0](self.app.quit_btn)
+        self.assertTrue(self.app._stopped)
+
+    def test_quit_guards_unsaved_goal_edit(self):
+        self.app.task_entry.set_text("rust cargo")
+        self.app._on_task_entry_changed()
+        self.assertTrue(self.app._has_unsaved_goal_edit())
+
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit", return_value=False
+        ) as confirm:
+            self.assertFalse(self.app._request_quit())
+        confirm.assert_called_once()
+        self.assertFalse(self.app._stopped)
+        self.assertEqual(self.app.task_entry.get_text(), "rust cargo")
+        self.assertEqual(
+            self.app.feedback.label,
+            "Unsaved goal — press Set Goal to apply or Esc to revert",
+        )
+        self.assertGreaterEqual(self.app.task_entry.grab_focus_calls, 1)
+
+        quit_cb = [
+            cb
+            for sig, cb in self.app.quit_btn.connected
+            if sig == "clicked"
+        ][0]
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit", return_value=False
+        ):
+            quit_cb(self.app.quit_btn)
+        self.assertFalse(self.app._stopped)
+
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit", return_value=True
+        ) as confirm:
+            self.assertTrue(self.app._request_quit())
+        confirm.assert_called_once()
+        self.assertTrue(self.app._stopped)
+
+    def test_window_close_guards_unsaved_goal_when_not_hiding_to_tray(self):
+        self.app.task_entry.set_text("rust cargo")
+        self.app._on_task_entry_changed()
+        self.app._tray = None
+
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit", return_value=False
+        ):
+            self.assertTrue(self.app._on_delete_event())
+        self.assertFalse(self.app._stopped)
+        self.assertEqual(self.app.task_entry.get_text(), "rust cargo")
+        self.assertIn("Unsaved goal", self.app.feedback.label)
+
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit", return_value=True
+        ):
+            self.assertFalse(self.app._on_delete_event())
+
+    def test_clean_goal_quits_without_confirmation(self):
+        with mock.patch.object(
+            self.app, "_confirm_discard_goal_edit"
+        ) as confirm:
+            self.assertTrue(self.app._request_quit())
+        confirm.assert_not_called()
         self.assertTrue(self.app._stopped)
 
     def test_close_to_tray_setting_controls_window_close(self):

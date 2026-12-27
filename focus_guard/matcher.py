@@ -231,6 +231,33 @@ class RuleStore:
         """Return a copy of all rule lists."""
         return {kind: list(self._rules[kind]) for kind in self.RULE_KINDS}
 
+    def restore(self, snapshot):
+        """Replace all rules with *snapshot* (from ``list_rules()``) transactionally.
+
+        Unknown keys are ignored; values are normalized and de-duplicated like
+        ``load()``. If saving fails the previous in-memory rules are restored.
+        """
+        if not isinstance(snapshot, dict):
+            raise ValueError("rules snapshot must be a dict")
+        restored = self._empty_rules()
+        for kind in self.RULE_KINDS:
+            items = snapshot.get(kind)
+            if isinstance(items, list):
+                cleaned = {
+                    norm
+                    for norm in (self._normalize(x) for x in items)
+                    if norm
+                }
+                restored[kind] = sorted(cleaned)
+        previous = self._rules
+        self._rules = restored
+        try:
+            self.save()
+        except Exception:
+            self._rules = previous
+            raise
+        return self.list_rules()
+
 
 class Evaluator:
     """Evaluates whether an active window sample matches a Task and RuleStore."""

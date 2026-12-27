@@ -57,7 +57,7 @@ TUTORIAL_PAGES = (
         "When you drift",
         "After the alert delay (default 30s) off task, Focus Guard notifies you and may show a nudge card. "
         "Use Back to task, Trust this app, or Flag as distraction. "
-        "Trust is unavailable when a keyword rule overrides app trust — use Manage rules or change your goal.",
+        "Trust is unavailable when a keyword rule overrides app trust — use Trust keyword (or Manage rules), or change your goal.",
     ),
     TutorialPage(
         "Pause, break, and idle",
@@ -91,7 +91,7 @@ FAQ_ITEMS = (
     FaqItem(
         "Why is Trust this app disabled?",
         "A built-in distraction keyword or a flagged keyword currently blocks the window. "
-        "Keyword rules outrank app trust, so Trust can't override it. Remove the keyword rule in Manage rules or change your goal.",
+        "Keyword rules outrank app trust, so Trust can't override it. Use the Trust keyword button in the main window, remove the rule in Manage rules, or change your goal.",
     ),
     FaqItem(
         "What is the difference between Pause and Break?",
@@ -140,7 +140,8 @@ SHORTCUTS = (
     Shortcut("Ctrl+B", "Start or end a break"),
     Shortcut("Ctrl+M", "Toggle Compact HUD mode"),
     Shortcut("Ctrl+Shift+N", "Focus the nudge card / Back to task"),
-    Shortcut("Ctrl+Q", "Quit Focus Guard"),
+    Shortcut("Ctrl+Z", "Undo the last Trust or Flag rule change"),
+    Shortcut("Ctrl+Q", "Quit Focus Guard (asks first if the goal field has unapplied edits)"),
     Shortcut("F1", "Open this tutorial again"),
 )
 

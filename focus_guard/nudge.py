@@ -154,7 +154,7 @@ def build_nudge_copy(
     trust_enabled = not bool(blocker)
     trust_hint = (
         f"Blocked by keyword '{blocker}' — trusting the app can't override it. "
-        "Use Manage rules to trust the keyword or change your goal."
+        "Use Trust keyword (or Manage rules) in the main window, or change your goal."
         if blocker
         else ""
     )

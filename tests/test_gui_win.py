@@ -647,6 +647,114 @@ class TestWinApp(unittest.TestCase):
         self.assertIn("(Flagged)", app.flag_btn.text())
         self.assertIn(app.hero_state.text(), ("OFF TASK", "DISTRACTED"))
 
+    def test_trust_and_flag_undo_restore_rules(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        sample = {
+            "win_id": "0x123",
+            "title": "Notes - Draft",
+            "cls": "Notepad",
+            "pid": 42,
+            "proc": "notepad.exe",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.assertTrue(app.undo_btn.isHidden())
+        self.assertIsNone(app._rule_undo)
+
+        app.trust_btn.click()
+        self.assertIn("notepad.exe", app.rules.list_rules()["trusted_apps"])
+        self.assertFalse(app.undo_btn.isHidden())
+        self.assertIn("Undo: Trust 'notepad.exe'", app.undo_btn.toolTip())
+        self.assertIn(
+            "Trust 'notepad.exe'", app.undo_btn.accessibleDescription()
+        )
+
+        app.undo_btn.click()
+        self.assertEqual(app.rules.list_rules()["trusted_apps"], [])
+        self.assertTrue(app.undo_btn.isHidden())
+        self.assertIsNone(app._rule_undo)
+        self.assertEqual(app.feedback.text(), "Undone: Trust 'notepad.exe'")
+
+        app.flag_btn.click()
+        self.assertIn("notepad.exe", app.rules.list_rules()["flagged_apps"])
+        self.assertFalse(app.undo_btn.isHidden())
+        self.assertTrue(app._accel_undo_rule())
+        rules = app.rules.list_rules()
+        self.assertEqual(rules["flagged_apps"], [])
+        self.assertEqual(rules["trusted_apps"], [])
+        self.assertEqual(app.feedback.text(), "Undone: Flag 'notepad.exe'")
+
+        self.assertFalse(app._on_undo_rule())
+        self.assertEqual(app.feedback.text(), "Nothing to undo")
+
+    def test_trust_keyword_button_grants_keyword_and_undo_restores(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        self.assertTrue(app.trust_keyword_btn.isHidden())
+        app._on_trust_keyword()
+        self.assertEqual(app.feedback.text(), "No blocking keyword to trust")
+
+        sample = {
+            "win_id": "0x125",
+            "title": "Cat Videos - YouTube",
+            "cls": "firefox",
+            "pid": 77,
+            "proc": "firefox",
+            "cwd": None,
+            "url": "https://youtube.com/watch?v=1",
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.assertFalse(app.trust_keyword_btn.isHidden())
+        self.assertEqual(
+            app.trust_keyword_btn.text(), 'Trust &keyword "youtube"'
+        )
+        self.assertEqual(
+            app.trust_keyword_btn.accessibleName(), "Trust keyword youtube"
+        )
+        self.assertIn("Trust keyword", app.trust_btn.toolTip())
+
+        app.trust_keyword_btn.click()
+        rules = app.rules.list_rules()
+        self.assertIn("youtube", rules["trusted_keywords"])
+        self.assertEqual(rules["flagged_keywords"], [])
+        self.assertEqual(app.feedback.text(), "Trusted keyword 'youtube'")
+        self.assertTrue(app.trust_keyword_btn.isHidden())
+        self.assertTrue(app.trust_btn.isEnabled())
+        self.assertEqual(app.hero_state.text(), "ON TASK")
+        self.assertFalse(app.undo_btn.isHidden())
+        self.assertIn("Trust keyword 'youtube'", app.undo_btn.toolTip())
+
+        self.assertTrue(app._on_undo_rule())
+        self.assertEqual(app.rules.list_rules()["trusted_keywords"], [])
+        self.assertEqual(
+            app.feedback.text(), "Undone: Trust keyword 'youtube'"
+        )
+
+    def test_trust_keyword_replaces_flagged_keyword(self):
+        app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
+        app.rules.flag_keyword("forum")
+        sample = {
+            "win_id": "0x126",
+            "title": "Off Topic Forum",
+            "cls": "firefox",
+            "pid": 77,
+            "proc": "firefox",
+            "cwd": None,
+            "url": None,
+            "idle_ms": 100,
+        }
+        app._on_sample(app._generation, sample)
+        self.assertFalse(app.trust_keyword_btn.isHidden())
+        self.assertEqual(
+            app.trust_keyword_btn.text(), 'Trust &keyword "forum"'
+        )
+        app.trust_keyword_btn.click()
+        rules = app.rules.list_rules()
+        self.assertEqual(rules["flagged_keywords"], [])
+        self.assertIn("forum", rules["trusted_keywords"])
+
     def test_trust_browser_does_not_override_builtin_distraction(self):
         app, _ = self._make_app(task_keywords="python coding", grace_sec=30.0)
         sample = {
@@ -1243,6 +1351,7 @@ class TestWinApp(unittest.TestCase):
             app.snooze_combo,
             app.trust_btn,
             app.flag_btn,
+            app.trust_keyword_btn,
             app.summary_btn,
             app.manage_btn,
             app.updates_btn,
@@ -1563,6 +1672,7 @@ class TestWinApp(unittest.TestCase):
             app.snooze_btn,
             app.trust_btn,
             app.flag_btn,
+            app.trust_keyword_btn,
             app.summary_btn,
             app.manage_btn,
             app.updates_btn,
@@ -1584,7 +1694,7 @@ class TestWinApp(unittest.TestCase):
             self.assertNotIn(letter, seen, f"{letter}: {text} vs {seen.get(letter)}")
             seen[letter] = text
         self.assertEqual(
-            set(seen), set("gcpbtfymusnaovilqe")
+            set(seen), set("gcpbtfymusnaovilqek")
         )
 
         labels = {
@@ -1842,6 +1952,76 @@ class TestWinApp(unittest.TestCase):
             app.quit_btn.click()
         self.assertTrue(app._stopped)
         self.assertTrue(app._quitting)
+        quit_mock.assert_called_once()
+
+    def test_quit_guards_unsaved_goal_edit(self):
+        app, _ = self._make_app(tray_available=True)
+        app.task_entry.setText("rust cargo")
+        self.qt_app.processEvents()
+        self.assertTrue(app._goal_dirty)
+
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit", return_value=False
+        ) as confirm, mock.patch.object(
+            QtWidgets.QApplication, "quit"
+        ) as quit_mock:
+            app.quit_btn.click()
+        confirm.assert_called_once()
+        self.assertFalse(app._stopped)
+        self.assertEqual(app.task_entry.text(), "rust cargo")
+        self.assertEqual(
+            app.feedback.text(),
+            "Unsaved goal — press Set Goal to apply or Esc to revert",
+        )
+        quit_mock.assert_not_called()
+
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit", return_value=False
+        ):
+            self.assertFalse(app._request_quit())
+        self.assertFalse(app._stopped)
+
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit", return_value=True
+        ) as confirm, mock.patch.object(
+            QtWidgets.QApplication, "quit"
+        ) as quit_mock:
+            app.quit_btn.click()
+        confirm.assert_called_once()
+        self.assertTrue(app._stopped)
+        quit_mock.assert_called_once()
+
+    def test_window_close_guards_unsaved_goal_when_not_hiding_to_tray(self):
+        app, _ = self._make_app(tray_available=False)
+        app.task_entry.setText("rust cargo")
+        self.qt_app.processEvents()
+        self.assertTrue(app._goal_dirty)
+
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit", return_value=False
+        ), mock.patch.object(QtWidgets.QApplication, "quit") as quit_mock:
+            app.win.close()
+        self.assertFalse(app._stopped)
+        self.assertEqual(app.task_entry.text(), "rust cargo")
+        self.assertIn("Unsaved goal", app.feedback.text())
+        quit_mock.assert_not_called()
+
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit", return_value=True
+        ), mock.patch.object(QtWidgets.QApplication, "quit"):
+            app.win.close()
+        self.assertTrue(app._stopped)
+
+    def test_clean_goal_quits_without_confirmation(self):
+        app, _ = self._make_app(tray_available=True)
+        with mock.patch.object(
+            app, "_confirm_discard_goal_edit"
+        ) as confirm, mock.patch.object(
+            QtWidgets.QApplication, "quit"
+        ) as quit_mock:
+            app.quit_btn.click()
+        confirm.assert_not_called()
+        self.assertTrue(app._stopped)
         quit_mock.assert_called_once()
 
     def test_close_to_tray_setting_controls_window_close(self):

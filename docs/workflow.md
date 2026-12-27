@@ -337,7 +337,7 @@ the long plans; keep their status lines current when phases ship.
 | Small | **B6 — Wayland decision** | S | `docs/wayland.md` documents the no-go recommendation; confirm no-go (default) or pick one compositor for a bounded spike. |
 | Deferred | **B5 — WinGet / AUR publish** | S–M | Paused; needs explicit user approval, fresh WinGet PR + user's own CLA reply, AUR account/SSH key; see §5. |
 | Deferred | **B4 — code signing** | decision | Wait for licensing/region decision; becomes useful before seamless Windows auto-update. |
-| Backlog | Optional polish | S–M | Trust/Flag undo, dirty-goal quit warning, CLI ergonomics (`--no-sound`/`--no-notify`, exit codes), notification reference cleanup, small-screen minimum-size parity, Qt tray init guard, manual real-desktop checks (X11 focus/shortcuts/toasts/tray/autostart; Windows installer/autostart/toasts; nudge card focus via `Ctrl+Shift+N`). |
+| Backlog | Optional polish | S–M | CLI ergonomics (`--no-sound`/`--no-notify`, exit codes), notification reference cleanup, small-screen minimum-size parity, Qt tray init guard, manual real-desktop checks (X11 focus/shortcuts/toasts/tray/autostart; Windows installer/autostart/toasts; nudge card focus via `Ctrl+Shift+N`). |
 
 Releases so far: `0.1.0` (initial Linux/X11), `0.2.0` (Windows/PySide6),
 `0.3.1` (nudge card, icons, accessibility, landing page), `0.4.0` (sparse log +

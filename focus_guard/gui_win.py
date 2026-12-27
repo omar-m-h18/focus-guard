@@ -326,6 +326,7 @@ class WinApp:
         self._session_elapsed_sec = 0.0
         self._last_eval_ts = None
         self._last_log_key = None
+        self._rule_undo = None
 
         self._bridge = _SignalBridge()
         self._bridge.sample_ready.connect(self._on_sample)
@@ -601,6 +602,19 @@ class WinApp:
         )
         self.flag_btn.clicked.connect(self._on_flag_app)
         ctrl_row.addWidget(self.flag_btn)
+
+        self.trust_keyword_btn = QtWidgets.QPushButton("Trust &keyword")
+        self.trust_keyword_btn.setVisible(False)
+        self.trust_keyword_btn.setToolTip(
+            "Trust the blocking keyword so it no longer counts as a distraction"
+        )
+        _set_accessible(
+            self.trust_keyword_btn,
+            name="Trust keyword",
+            description="Add the blocking keyword to trusted keywords",
+        )
+        self.trust_keyword_btn.clicked.connect(self._on_trust_keyword)
+        ctrl_row.addWidget(self.trust_keyword_btn)
         ctrl_row.addStretch(1)
 
         self.quit_btn = QtWidgets.QPushButton("&Quit")
@@ -654,6 +668,19 @@ class WinApp:
         )
         self.updates_btn.clicked.connect(self._on_open_updates)
         fb_row.addWidget(self.updates_btn)
+
+        self.undo_btn = QtWidgets.QPushButton("Undo")
+        self.undo_btn.setToolTip(
+            "Undo the last Trust or Flag rule change (Ctrl+Z)"
+        )
+        self.undo_btn.setVisible(False)
+        _set_accessible(
+            self.undo_btn,
+            name="Undo last rule change",
+            description="Restore rules from before the last Trust or Flag action",
+        )
+        self.undo_btn.clicked.connect(self._on_undo_rule)
+        fb_row.addWidget(self.undo_btn)
         fb_row.addStretch(1)
 
         self.help_btn = QtWidgets.QPushButton("&Help")
@@ -934,10 +961,12 @@ class WinApp:
                 self.snooze_combo,
                 self.trust_btn,
                 self.flag_btn,
+                self.trust_keyword_btn,
                 self.quit_btn,
                 self.summary_btn,
                 self.manage_btn,
                 self.updates_btn,
+                self.undo_btn,
                 self.settings_btn,
                 self.expander_btn,
                 self.text,
@@ -950,12 +979,13 @@ class WinApp:
         # Keyboard shortcuts
         self._shortcuts = []
         for seq, cb in (
-            ("Ctrl+Q", self._accel_quit),
+            ("Ctrl+Q", self._request_quit),
             ("Ctrl+L", self._accel_focus_goal),
             ("Ctrl+P", self._accel_toggle_pause),
             ("Ctrl+B", self._accel_toggle_break),
             ("Ctrl+M", self._accel_toggle_compact),
             ("Ctrl+Shift+N", self._accel_focus_nudge),
+            ("Ctrl+Z", self._accel_undo_rule),
             ("Escape", self._accel_escape),
             ("F1", self._accel_show_tutorial),
         ):
@@ -1109,7 +1139,7 @@ class WinApp:
         menu.addSeparator()
 
         quit_action = menu.addAction("Quit")
-        quit_action.triggered.connect(self._accel_quit)
+        quit_action.triggered.connect(self._request_quit)
 
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
@@ -1188,6 +1218,13 @@ class WinApp:
         ):
             self._hide_to_tray()
             return True
+        if (
+            not self._quitting
+            and self._goal_dirty
+            and not self._confirm_discard_goal_edit()
+        ):
+            self._cancel_quit_with_unsaved_goal()
+            return True
         return False
 
     def _prepare_for_external_shutdown(self):
@@ -1247,6 +1284,44 @@ class WinApp:
     def _accel_show_tutorial(self):
         self._on_show_tutorial()
 
+    def _set_rule_undo(self, snapshot, label, reset_to_on_task):
+        self._rule_undo = {
+            "snapshot": snapshot,
+            "label": label,
+            "reset_to_on_task": bool(reset_to_on_task),
+        }
+        self.undo_btn.setToolTip(f"Undo: {label} (Ctrl+Z)")
+        _set_accessible(
+            self.undo_btn,
+            name="Undo last rule change",
+            description=f"Undo rule change: {label}",
+        )
+        self.undo_btn.setVisible(True)
+
+    def _clear_rule_undo(self):
+        self._rule_undo = None
+        self.undo_btn.setVisible(False)
+
+    def _accel_undo_rule(self, *_args):
+        return self._on_undo_rule()
+
+    def _on_undo_rule(self, *_args):
+        undo = getattr(self, "_rule_undo", None)
+        if not undo:
+            self._set_feedback("Nothing to undo", FEEDBACK_INFO)
+            return False
+        label = undo.get("label", "rule change")
+        try:
+            self.rules.restore(undo["snapshot"])
+        except (OSError, ValueError) as exc:
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
+            return False
+        self._clear_rule_undo()
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=False)
+        self._set_feedback(f"Undone: {label}", FEEDBACK_SUCCESS)
+        return True
+
     def _accel_escape(self):
         if self._goal_dirty:
             self.task_entry.setText(self._active_task_text)
@@ -1258,8 +1333,48 @@ class WinApp:
         if self._tray is not None:
             self._hide_to_tray()
 
-    def _on_quit_clicked(self, *_args):
+    def _confirm_discard_goal_edit(self):
+        """Ask before quitting with an unsaved goal edit; True = discard & quit."""
+        box = QtWidgets.QMessageBox(self.win)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        box.setWindowTitle("Unsaved goal change")
+        box.setText("Discard unsaved goal change and quit?")
+        box.setInformativeText(
+            "Your typed goal hasn't been applied. Press Set Goal to apply "
+            "it, or discard it and quit."
+        )
+        discard = box.addButton(
+            "Discard and quit", QtWidgets.QMessageBox.ButtonRole.DestructiveRole
+        )
+        cancel = box.addButton(
+            "Cancel", QtWidgets.QMessageBox.ButtonRole.RejectRole
+        )
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is discard
+
+    def _cancel_quit_with_unsaved_goal(self):
+        self._set_feedback(
+            "Unsaved goal — press Set Goal to apply or Esc to revert",
+            FEEDBACK_WARNING,
+        )
+        self.task_entry.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+
+    def _request_quit(self, *_args):
+        """Quit path that guards an unsaved goal edit before shutting down."""
+        if self._stopped:
+            return True
+        if self._quitting:
+            return True
+        if self._goal_dirty and not self._confirm_discard_goal_edit():
+            self._cancel_quit_with_unsaved_goal()
+            return False
         self._accel_quit()
+        return True
+
+    def _on_quit_clicked(self, *_args):
+        self._request_quit()
 
     def _accel_quit(self):
         self._quitting = True
@@ -1414,8 +1529,8 @@ class WinApp:
         if blocker:
             hint = (
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
-                "override it. Use Manage rules to trust the keyword or "
-                "change your goal."
+                "override it. Use Trust keyword (or Manage rules) to trust "
+                "the keyword, or change your goal."
             )
             self.trust_btn.setToolTip(hint)
             _set_accessible(
@@ -1423,6 +1538,20 @@ class WinApp:
                 name=f"Trust this app blocked by keyword {blocker}",
                 description=hint,
             )
+            self.trust_keyword_btn.setText(f'Trust &keyword "{blocker}"')
+            self.trust_keyword_btn.setToolTip(
+                f"Trust keyword '{blocker}' so it no longer counts as a "
+                "distraction (undo with Ctrl+Z)"
+            )
+            _set_accessible(
+                self.trust_keyword_btn,
+                name=f"Trust keyword {blocker}",
+                description=(
+                    f"Add keyword '{blocker}' to trusted keywords so it no "
+                    "longer blocks trust"
+                ),
+            )
+            self.trust_keyword_btn.setVisible(True)
         else:
             self.trust_btn.setToolTip(
                 "Always treat the active application as on-task"
@@ -1431,6 +1560,7 @@ class WinApp:
                 self.trust_btn,
                 description="Trust the currently active application",
             )
+            self.trust_keyword_btn.setVisible(False)
         self.trust_btn.setEnabled(has_app and not blocker)
         self.flag_btn.setEnabled(has_app)
 
@@ -1847,8 +1977,8 @@ class WinApp:
         if blocker:
             self._set_feedback(
                 f"Blocked by keyword '{blocker}' — trusting the app can't "
-                "override it. Use Manage rules to trust the keyword or "
-                "change your goal.",
+                "override it. Use Trust keyword (or Manage rules) to trust "
+                "the keyword, or change your goal.",
                 FEEDBACK_WARNING,
             )
             return
@@ -1856,6 +1986,7 @@ class WinApp:
         if not app_name:
             self._set_feedback("No active app to trust", FEEDBACK_ERROR)
             return
+        snapshot = self.rules.list_rules()
         try:
             self.rules.remove_rule("flagged_apps", app_name)
             self.rules.trust_app(app_name)
@@ -1865,15 +1996,40 @@ class WinApp:
             )
             self._update_app_buttons()
             return
+        self._set_rule_undo(snapshot, f"Trust '{app_name}'", True)
         self._set_feedback(f"Trusted app '{app_name}'", FEEDBACK_SUCCESS)
         self._update_app_buttons()
         self._reevaluate_last_sample(reset_to_on_task=True)
+
+    def _on_trust_keyword(self, *_args):
+        if self._stopped:
+            return False
+        blocker = self._current_keyword_blocker()
+        if not blocker:
+            self._set_feedback("No blocking keyword to trust", FEEDBACK_INFO)
+            return False
+        snapshot = self.rules.list_rules()
+        try:
+            self.rules.remove_rule("flagged_keywords", blocker)
+            self.rules.trust_keyword(blocker)
+        except OSError as exc:
+            self._set_feedback(f"Couldn't save rules — {exc}", FEEDBACK_ERROR)
+            self._update_app_buttons()
+            return False
+        self._set_rule_undo(snapshot, f"Trust keyword '{blocker}'", True)
+        self._set_feedback(
+            f"Trusted keyword '{blocker}'", FEEDBACK_SUCCESS
+        )
+        self._update_app_buttons()
+        self._reevaluate_last_sample(reset_to_on_task=True)
+        return False
 
     def _on_flag_app(self):
         app_name = self._current_app_name()
         if not app_name:
             self._set_feedback("No active app to flag", FEEDBACK_ERROR)
             return
+        snapshot = self.rules.list_rules()
         try:
             self.rules.remove_rule("trusted_apps", app_name)
             self.rules.flag_app(app_name)
@@ -1883,6 +2039,7 @@ class WinApp:
             )
             self._update_app_buttons()
             return
+        self._set_rule_undo(snapshot, f"Flag '{app_name}'", False)
         self._set_feedback(
             f"Flagged app '{app_name}' as distraction", FEEDBACK_SUCCESS
         )
@@ -2319,6 +2476,7 @@ class WinApp:
                         rebuild(focus_index=idx)
                         self._update_app_buttons()
                         return
+                    self._clear_rule_undo()
                     set_status(f"Removed rule: {v}")
                     remaining = len(all_entries())
                     if remaining == 0:
@@ -2411,6 +2569,7 @@ class WinApp:
                 rule_entry.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
                 return
             rule_entry.clear()
+            self._clear_rule_undo()
             set_status(f"Added rule: {val}")
             rebuild(focus_entry=True)
             self._update_app_buttons()
